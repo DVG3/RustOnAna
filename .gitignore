@@ -1,0 +1,11 @@
+/target
+/assets/raw
+/assets/packs
+/vendor
+/build
+/dist
+/Z-Anatomy.zip
+/rustonana_store.json
+**/*.rs.bk
+*.pdb
+.DS_Store

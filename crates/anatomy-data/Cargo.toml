@@ -1,0 +1,14 @@
+[package]
+name = "anatomy-data"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anatomy-core.workspace = true
+anyhow.workspace = true
+bytemuck.workspace = true
+gltf.workspace = true
+log.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true

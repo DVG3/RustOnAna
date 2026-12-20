@@ -1,0 +1,220 @@
+# RustOnAna
+
+> Trình xem và học giải phẫu 3D trên desktop, viết bằng Rust — ngoại tuyến, nhẹ, song ngữ Việt / Anh.
+>
+> Offline desktop 3D anatomy viewer & study app written in Rust — fast, custom-rendered, bilingual Vietnamese / English.
+
+![RustOnAna screenshot](docs/screenshot.png)
+
+**Tải bản chạy sẵn cho Windows x64 / Download portable Windows x64 build:** [GitHub Releases — `v0.01`](https://github.com/DVG3/RustOnAna/releases/tag/v0.01). Giải nén, chạy `anatomy-app.exe` hoặc `Run RustOnAna.bat` — không cần cài Rust hay VC++ runtime.
+
+[Tiếng Việt](#tiếng-việt) · [English](#english) · [Dữ liệu & ghi công](#dữ-liệu--ghi-công--data--attribution) · [Giấy phép](#giấy-phép--license)
+
+---
+
+## Tiếng Việt
+
+### Giới thiệu
+
+**RustOnAna** là ứng dụng desktop xem và học giải phẫu 3D, dựng bằng **Rust** với **egui/eframe** và renderer **wgpu** tự viết. Ứng dụng chạy hoàn toàn ngoại tuyến trên mô hình giải phẫu **Z-Anatomy** (phái sinh từ **BodyParts3D**), giao diện song ngữ Việt / Anh.
+
+Dữ liệu pack mặc định (`za-anatomy`) gồm:
+
+- **3.896 cấu trúc** giải phẫu, **9 hệ cơ quan**, **1.941 node** cây phân loại
+- **~4,0 triệu tam giác** (2,3 triệu đỉnh), 171 vật liệu
+- **1.398 ghi chú** giải phẫu (nguồn Wikipedia qua Z-Anatomy)
+- Bản dịch tiếng Việt dạng overlay (`i18n/vi.json`)
+
+Ứng dụng phục vụ **học tập và tham khảo**, không phải công cụ chẩn đoán hay phẫu thuật.
+
+### Tính năng
+
+- **Khung 3D mượt**: renderer wgpu offscreen, render theo nhu cầu, FXAA, tùy chọn MSAA 4×, đường viền/hốc theo không gian màn hình.
+- **Ánh sáng & màu dễ nhìn**: studio PBR-lite cố định, ACES filmic tone mapping, tùy chọn **màu pastel** giữ sắc gốc của vật liệu, có thể chỉnh độ viền, làm tối hốc, độ tương phản và khử răng cưa trong **Cài đặt**.
+- **Cây phân loại & tìm kiếm**: lọc theo hệ cơ quan, tìm kiếm tiếng Anh / tiếng Việt (có dấu hoặc không dấu), ẩn/hiện từng cấu trúc hoặc cả nhánh.
+- **Công cụ học**:
+  - Chọn (`V`), **Dao mổ** (`K`) ẩn cấu trúc với **Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z)** hoàn tác / làm lại, Làm mờ (`F`), Cô lập (`I`), Điểm mốc (`L`).
+  - Ghi chú giải phẫu, điểm mốc (landmark) dạng ghi chú hoặc dạng cấu trúc để dùng trong bài thi.
+  - Nhấp đúp để lấy nét cấu trúc; nhấp đơn để xem chi tiết.
+- **Làm bài kiểm tra**:
+  - Nguồn câu hỏi theo **hệ cơ quan** hoặc **cây cấu trúc** (Specification).
+  - Chọn nhiều hệ, vùng cơ thể dùng chung / riêng, bao gồm biến thể, điểm mốc dạng cấu trúc.
+  - Hẹn giờ không / tổng thời gian / mỗi câu, tỉ lệ trừ điểm, lưu **mẫu đề** (preset).
+  - Phản hồi đúng/sai, tô sáng đáp án, xem lại câu sai.
+  - Model tự đặt lại sau mỗi câu (ối ẩn bằng dao mổ, làm mờ, cô lập được xóa; đường/mặt phẳng tham chiếu luôn ẩn).
+- **Song ngữ & lưu cục bộ**: chuyển Việt/Anh, cài đặt và landmark lưu ở `%APPDATA%\RustOnAna\store.json`.
+
+### Phím tắt & thao tác
+
+| Thao tác | Cách dùng |
+|---|---|
+| Xoay camera | Kéo chuột giữa, chuột phải, hoặc `Alt` + kéo chuột trái |
+| Di chuyển (pan) | `Shift` + kéo (chuột trái hoặc chuột giữa/phải) |
+| Thu phóng | Cuộn chuột |
+| Chọn cấu trúc | Nhấp trái; nhấp đúp để lấy nét (ngoài bài thi) |
+| Chọn / Dao mổ / Làm mờ / Cô lập / Điểm mốc | `V` / `K` / `F` / `I` / `L` |
+| Hoàn tác / làm lại dao mổ | `Ctrl+Z` / `Ctrl+Y` hoặc `Ctrl+Shift+Z` |
+| Bỏ chọn / đóng hộp thoại | `Esc` |
+| Nộp câu trả lời / câu tiếp theo (trong bài thi) | `Enter` |
+
+### Cài đặt & chạy
+
+Yêu cầu: **Rust 1.95+** (edition 2024). Ứng dụng được phát triển và kiểm thử trên Windows 10/11 x64.
+
+```powershell
+# Chạy bản release (dùng pack mặc định assets/packs/za-anatomy)
+cargo run --release --bin anatomy-app
+
+# Hoặc nhấp đúp Run RustOnAna.bat trên Windows
+```
+
+Đường dẫn pack có thể đổi bằng `--pack <DIR>` hoặc biến môi trường `RUSTONANA_PACK`. Nếu chỉ có file `.exe` mà thiếu pack, ứng dụng sẽ báo không tải được gói giải phẫu.
+
+### Bản portable (máy không cài Rust)
+
+```powershell
+cargo build --release --bin anatomy-app
+```
+
+Sao chép ra thư mục chạy:
+
+```text
+RustOnAna/
+  anatomy-app.exe          # lấy từ target/release/anatomy-app.exe
+  packs/za-anatomy/        # copy từ assets/packs/za-anatomy
+  Run.bat                  # tùy chọn: start "" "%~dp0anatomy-app.exe"
+```
+
+- Máy đích **không cần cài Rust**.
+- Cần **Visual C++ Redistributable 2015–2022 x64** (file `VCRUNTIME140.dll`); Windows 10/11 thường đã có sẵn. Có thể cài VC++ Redistributable hoặc build tĩnh với `RUSTFLAGS="-C target-feature=+crt-static"`.
+- Không copy cả thư mục `target/release` — chỉ cần file `.exe` và thư mục pack.
+- `Run RustOnAna.bat` gọi `cargo run` nên chỉ dùng khi có Rust; trên máy đích hãy chạy trực tiếp `anatomy-app.exe`.
+
+### Cấu trúc workspace
+
+| Crate | Vai trò |
+|---|---|
+| `crates/anatomy-core` | Mô hình dữ liệu, tìm kiếm, camera, trạng thái scene (không phụ thuộc GPU/cửa sổ) |
+| `crates/anatomy-data` | Loader pack `anatomy.json` + `model.glb`, buffer GPU, i18n overlay/JSONL |
+| `crates/anatomy-render` | Renderer wgpu: pass hình học + post-pass (FXAA, viền, hốc), shader WGSL, palettes, MSAA |
+| `crates/anatomy-app` | Ứng dụng desktop egui/eframe, UI, bài thi, landmark, lưu trữ |
+| `crates/anatomy-cli` | Công cụ offline: build pack từ dữ liệu Blender, export/import i18n, `info` |
+| `tools/zanatomy_export/export.py` | Script export chạy trong Blender headless để tạo dữ liệu thô |
+
+### Build pack dữ liệu từ nguồn
+
+Pack prebuilt nằm trong `assets/packs/za-anatomy/` (được gitignore). Quy trình dựng lại:
+
+1. Export từ Blender 5.1 với `Startup.blend` (trích từ `Z-Anatomy.zip`):
+
+```powershell
+blender -b Startup.blend --python tools/zanatomy_export/export.py -- --out assets/raw/za
+```
+
+2. Build pack runtime:
+
+```powershell
+cargo run --release --bin anatomy-cli -- pack build
+# tùy chọn: --raw DIR --out DIR --error F --ratio F --min-tris N
+```
+
+3. Công cụ i18n:
+
+```powershell
+cargo run --release --bin anatomy-cli -- i18n export-names
+cargo run --release --bin anatomy-cli -- i18n import-names --file FILE
+cargo run --release --bin anatomy-cli -- i18n export-notes --system N --out FILE
+cargo run --release --bin anatomy-cli -- info
+```
+
+Kiểm thử:
+
+```powershell
+cargo test --workspace
+```
+
+---
+
+## English
+
+### Overview
+
+**RustOnAna** is an offline desktop 3D anatomy viewer and study app built in **Rust** with **egui/eframe** and a custom **wgpu** renderer. It runs entirely offline on the **Z-Anatomy** anatomy model (derived from **BodyParts3D**) and ships with a bilingual Vietnamese / English interface.
+
+The default `za-anatomy` pack contains **3,896 anatomical structures**, **9 organ systems**, **1,941 taxonomy nodes**, **~4.0 million triangles**, and **1,398 anatomy notes** (sourced from Wikipedia via Z-Anatomy), plus a Vietnamese translation overlay.
+
+This project is for **education and reference only**; it is not a diagnostic or surgical tool.
+
+### Features
+
+- **Smooth 3D viewport**: custom wgpu offscreen renderer, render-on-demand, FXAA, optional 4× MSAA, screen-space contours and cavity shading.
+- **Pleasant studio look**: fixed PBR-lite studio rig, ACES filmic tone mapping, optional **pastel palette** preserving each material's original hue, adjustable contours, cavity darkening, contrast and anti-aliasing in **Settings**.
+- **Taxonomy & search**: system filters, English/Vietnamese search (with or without diacritics), show/hide individual structures or subtrees.
+- **Study tools**: Select (`V`), **Knife** (`K`) hide with **Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z)** undo/redo, Fade (`F`), Isolate (`I`), Landmark (`L`), anatomy notes, note/structure landmarks, double-click focus.
+- **Exams**: system or specification (tree) question pools, multi-system/shared regions, variants, structure landmarks, no/total/per-question timers, penalty ratio, saved presets, answer feedback, wrong-question review. The scene resets after every question and reference helpers stay hidden.
+- **Bilingual & local**: Vietnamese/English toggle; settings and landmarks are stored in `%APPDATA%\RustOnAna\store.json`.
+
+### Controls
+
+| Action | Input |
+|---|---|
+| Orbit camera | Middle/right drag, or `Alt` + left drag |
+| Pan | `Shift` + drag |
+| Zoom | Mouse wheel |
+| Select / focus | Left click; double-click to focus (outside exams) |
+| Tools | `V`, `K`, `F`, `I`, `L` |
+| Knife undo / redo | `Ctrl+Z` / `Ctrl+Y` or `Ctrl+Shift+Z` |
+| Clear selection / close modal | `Esc` |
+| Submit / next question (exam) | `Enter` |
+
+### Run & build
+
+```powershell
+cargo run --release --bin anatomy-app   # or Run RustOnAna.bat on Windows
+cargo test --workspace
+```
+
+Override the pack with `--pack <DIR>` or `RUSTONANA_PACK`. Requires Rust 1.95+ (edition 2024).
+
+**Portable build (no Rust on target machine):** copy `target/release/anatomy-app.exe` together with `packs/za-anatomy/` (or `assets/packs/za-anatomy/`). The target needs Windows 10/11 x64 and the Visual C++ 2015–2022 x64 runtime (`VCRUNTIME140.dll`, usually already installed); alternatively build with `RUSTFLAGS="-C target-feature=+crt-static"`. Do not copy the whole `target/release` folder.
+
+**Pack pipeline:** `tools/zanatomy_export/export.py` (Blender headless) → `cargo run --release --bin anatomy-cli -- pack build` → `anatomy.json`, `model.glb`, `manifest.toml`, `build_report.json`, `i18n/names_vi.jsonl`.
+
+---
+
+## Dữ liệu & ghi công / Data & attribution
+
+RustOnAna sử dụng và phái sinh dữ liệu giải phẫu từ các nguồn sau. Khi phân phối lại bất kỳ file nào trong `assets/` (đặc biệt `model.glb`, `anatomy.json`, `notes.json`/ghi chú) hoặc bản đóng gói, bạn phải giữ đầy đủ ghi công và giấy phép dưới đây.
+
+### Z-Anatomy
+
+- **Tác giả / Authors:** Lluís Vinent Juanico (Z-Anatomy project), với đóng góp của Gauthier Kervyn.
+- **Nguồn / Source:** <https://github.com/LluisV/Z-Anatomy>
+- **Giấy phép / License:** **Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)** — <https://creativecommons.org/licenses/by-sa/4.0/>
+- **Thay đổi bởi RustOnAna / Changes made by RustOnAna:** mô hình được export từ `Startup.blend` của Z-Anatomy bằng script `tools/zanatomy_export/export.py`; tách phần renderable, giới hạn tessellation của curve, đóng các lỗ nhỏ trên bề mặt (cap boundary loops), đơn giản hóa lưới bằng `meshopt`, đóng gói thành GLB + JSON (metres, Z-up), thêm giao diện tìm kiếm/cây/bài kiểm tra, lưu landmark và tùy chọn render màu pastel. Dữ liệu phái sinh từ Z-Anatomy được phân phối dưới **CC BY-SA 4.0** (ShareAlike).
+
+### BodyParts3D
+
+> **BodyParts3D, © The Database Center for Life Science licensed under CC Attribution 4.0 International.**
+
+- **Giấy phép / License:** Creative Commons Attribution 4.0 International (**CC BY 4.0**) — <https://creativecommons.org/licenses/by/4.0/>
+- **Trang giấy phép chính thức / Official license page:** <https://dbarchive.biosciencedbc.jp/en/bodyparts3d/lic.html> (cập nhật 2025-02-27; thay thế dòng CC BY-SA 2.1 Japan cũ trong một số file nguồn).
+- **Dữ liệu / Dataset:** <https://dbarchive.biosciencedbc.jp/en/bodyparts3d/download.html>
+- **Trích dẫn / Citation:** Mitsuhashi et al. (2009), *BodyParts3D: 3D structure database for anatomical concepts*, Nucleic Acids Research, <https://doi.org/10.1093/nar/gkn613>
+- Mô hình Z-Anatomy được xây dựng dựa trên BodyParts3D; RustOnAna kế thừa dữ liệu này qua Z-Anatomy và thực hiện các thay đổi nêu ở trên. BodyParts3D là cơ thể nam trưởng thành tham chiếu (TARO MRI + hiệu chỉnh minh họa), không đầy đủ mọi biến thể giải phẫu.
+
+### Wikipedia
+
+- Các **ghi chú giải phẫu** trong pack được trích từ Wikipedia thông qua các text block của Z-Anatomy.
+- **Giấy phép / License:** **CC BY-SA 4.0** — <https://creativecommons.org/licenses/by-sa/4.0/> (ghi công Wikipedia / Wikimedia Foundation; giữ liên kết nguồn `source_url` khi có).
+- Nội dung đã được cắt gọn/định dạng lại khi đưa vào pack.
+
+### Giấy phép / License
+
+- **Mã nguồn RustOnAna:** **MIT** — xem [`LICENSE`](LICENSE).
+- **Mô hình, ghi chú, bản dịch và dữ liệu giải phẫu phái sinh:** **CC BY-SA 4.0** theo Z-Anatomy và các giấy phép nêu trên. Giấy phép MIT không thay thế các nghĩa vụ ghi công/ShareAlike của dữ liệu.
+- Các thư viện Rust sử dụng giấy phép riêng của từng crate (xem `Cargo.toml`, `Cargo.lock`).
+
+### Miễn trừ trách nhiệm / Disclaimer
+
+Nội dung và mô hình chỉ nhằm mục đích **học tập, giảng dạy và tham khảo**. Không sử dụng cho chẩn đoán, điều trị, phẫu thuật hoặc quyết định y tế. Mô hình đã được đơn giản hóa và chỉ đại diện cho một cơ thể nam tham chiếu.

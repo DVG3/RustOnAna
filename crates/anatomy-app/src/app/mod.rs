@@ -1,0 +1,1178 @@
+//! Main application state, eframe integration and shared actions.
+//!
+//! UI code lives in sibling modules:
+//! * `ui_chrome`   — top toolbar, left sidebar (search, chips, tree, breadcrumb)
+//! * `ui_viewport` — offscreen 3D view, camera input, picking, overlays
+//! * `ui_details`  — right-hand structure details / notes panel
+//! * `ui_exam`     — exam setup modal, presets, runtime panel and results
+//! * `ui_dialogs`  — landmark dialog, about, generic confirm helpers
+
+mod ui_chrome;
+mod ui_details;
+mod ui_dialogs;
+mod ui_exam;
+mod ui_exam_runtime;
+mod ui_viewport;
+
+use crate::data::Loaded;
+use crate::exam::{self, ExamSession, Phase, Tick};
+use crate::store::{default_store_path, ExamConfig, Landmark, LandmarkKind, PoolMode, Store};
+use crate::theme::{self, tr};
+use crate::tree;
+use anatomy_core::{Anatomy, Lang, OrbitCamera, SceneState, SearchHit};
+use anatomy_data::LoadedPack;
+use anatomy_render::Renderer;
+use eframe::egui::{self, Key, Margin, RichText};
+use glam::Vec3;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Select,
+    Knife,
+    Fade,
+    Isolate,
+    Landmark,
+}
+
+impl Tool {
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Tool::Select => "V",
+            Tool::Knife => "K",
+            Tool::Fade => "F",
+            Tool::Isolate => "I",
+            Tool::Landmark => "L",
+        }
+    }
+    pub fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Tool::Select => tr(lang, "Select", "Chọn"),
+            Tool::Knife => tr(lang, "Knife", "Dao mổ"),
+            Tool::Fade => tr(lang, "Fade", "Làm mờ"),
+            Tool::Isolate => tr(lang, "Isolate", "Cô lập"),
+            Tool::Landmark => tr(lang, "Landmark", "Điểm mốc"),
+        }
+    }
+    pub fn hint(self, lang: Lang) -> &'static str {
+        match self {
+            Tool::Select => tr(lang, "Click a structure to select it (double-click to focus)", "Nhấp vào cấu trúc để chọn (nhấp đúp để lấy nét)"),
+            Tool::Knife => tr(
+                lang,
+                "Click a structure to hide it (only that structure). Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo",
+                "Nhấp vào cấu trúc để ẩn nó (chỉ cấu trúc đó). Ctrl+Z hoàn tác, Ctrl+Y / Ctrl+Shift+Z làm lại",
+            ),
+            Tool::Fade => tr(lang, "Click a structure to toggle 30% fade", "Nhấp vào cấu trúc để bật/tắt làm mờ 30%"),
+            Tool::Isolate => tr(lang, "Click a structure to show only it; click again to restore", "Nhấp vào cấu trúc để cô lập; nhấp lại để khôi phục"),
+            Tool::Landmark => tr(lang, "Click a surface to drop a landmark pin", "Nhấp lên bề mặt để ghim điểm mốc"),
+        }
+    }
+    pub const ALL: [Tool; 5] = [Tool::Select, Tool::Knife, Tool::Fade, Tool::Isolate, Tool::Landmark];
+}
+
+pub enum LandmarkDlg {
+    New {
+        pos: [f32; 3],
+        normal: [f32; 3],
+        structure: u32,
+        kind: LandmarkKind,
+        name: String,
+        note: String,
+    },
+    Edit {
+        id: u32,
+        kind: LandmarkKind,
+        name: String,
+        note: String,
+    },
+}
+
+#[derive(Default, Clone, PartialEq, Eq)]
+pub enum ExamPrompt {
+    #[default]
+    None,
+    SaveAs {
+        name: String,
+        start_after: bool,
+    },
+    Rename {
+        name: String,
+    },
+}
+
+pub struct ExamRuntime {
+    pub session: ExamSession,
+    pub exit_confirm: bool,
+}
+
+/// Study-mode scene/camera state saved when an exam starts so leaving the exam
+/// returns the user to exactly where they were.
+pub struct StudyRestore {
+    pub scene: SceneState,
+    pub target_goal: Vec3,
+    pub yaw_goal: f32,
+    pub pitch_goal: f32,
+    pub distance_goal: f32,
+}
+
+/// Z-Anatomy ships helper overlays (insertion sheets, joint markers, skin
+/// regions and reference planes) that bury the anatomical figure at first
+/// sight. They remain one click away in the tree / system chips; a new session
+/// starts on the clean musculoskeletal + organ view.
+pub const DEFAULT_HIDDEN_ROOTS: &[&str] = &[
+    "Muscular insertions",
+    "Joints",
+    "Regions of human body",
+    "Reference lines, planes & movements",
+];
+
+pub fn apply_default_visibility(anatomy: &Anatomy, scene: &mut SceneState) {
+    for &r in &anatomy.roots {
+        let Some(node) = anatomy.nodes.get(r as usize) else {
+            continue;
+        };
+        let overlay = node.kind == anatomy_core::NodeKind::Reference
+            || DEFAULT_HIDDEN_ROOTS
+                .iter()
+                .any(|n| node.name_en.eq_ignore_ascii_case(n));
+        if overlay {
+            scene.set_node_visible(anatomy, r, false);
+        }
+    }
+    // Hide the dense fascia sheets so the muscle bellies underneath are what
+    // the student sees first (fascia stays one click away).
+    for (i, node) in anatomy.nodes.iter().enumerate() {
+        if node.slug.eq_ignore_ascii_case("fascia") {
+            scene.set_node_visible(anatomy, i as u32, false);
+        }
+    }
+}
+
+/// Hide every reference node (lines, planes, movements, orientations, ...).
+pub fn hide_reference_nodes(anatomy: &Anatomy, scene: &mut SceneState) {
+    for (i, node) in anatomy.nodes.iter().enumerate() {
+        if node.kind == anatomy_core::NodeKind::Reference {
+            scene.set_node_visible(anatomy, i as u32, false);
+        }
+    }
+}
+
+/// Reset the scene to everything visible except the reference helpers, with
+/// no selection / hover / fade / isolate and a fresh knife history. Used by the
+/// study "Reset view" button and by every exam scene reset (start, next
+/// question, review wrong).
+pub fn reset_scene(anatomy: &Anatomy, scene: &mut SceneState) {
+    scene.show_all();
+    scene.select(None);
+    scene.set_hovered(None);
+    hide_reference_nodes(anatomy, scene);
+}
+
+pub struct App {
+    pub lang: Lang,
+
+    // ---- loading / GPU -------------------------------------------------
+    pub rx: Option<Receiver<Result<LoadedPack, String>>>,
+    pub data: Option<Loaded>,
+    pub renderer: Option<Renderer>,
+    pub tex_id: Option<egui::TextureId>,
+    pub tex_size: (u32, u32),
+    pub load_err: Option<String>,
+
+    // ---- scene ---------------------------------------------------------
+    pub cam: OrbitCamera,
+    pub scene: SceneState,
+    pub tool: Tool,
+
+    // ---- sidebar state -------------------------------------------------
+    pub tree_expanded: HashSet<u32>,
+    /// 0 = full hierarchy, N = flatten deeper nodes under folders at depth N.
+    pub depth_limit: usize,
+    pub search_query: String,
+    pub search_results: Vec<SearchHit>,
+    pub search_dirty: bool,
+    pub filter_systems: HashSet<u16>,
+    pub only_visible: bool,
+
+    // ---- store ---------------------------------------------------------
+    pub store: Store,
+    pub store_path: PathBuf,
+    pub show_about: bool,
+    pub show_settings: bool,
+
+    // ---- landmark dialog ----------------------------------------------
+    pub landmark_dlg: Option<LandmarkDlg>,
+
+    // ---- exam setup / runtime -----------------------------------------
+    pub exam_cfg: ExamConfig,
+    pub preset_idx: Option<usize>,
+    pub preset_base: Option<ExamConfig>,
+    pub exam_dialog_open: bool,
+    pub spec_expanded: HashSet<u32>,
+    pub spec_checked: HashSet<String>,
+    pub exam_prompt: ExamPrompt,
+    pub confirm_start_save: bool,
+    pub exam: Option<ExamRuntime>,
+    pub study_restore: Option<StudyRestore>,
+
+    // ---- viewport interaction caches ----------------------------------
+    pub last_hover_pick: Option<((f32, f32), Instant)>,
+    pub last_hover_pos: Option<(f32, f32)>,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::setup(&cc.egui_ctx);
+        let store_path = default_store_path();
+        let store = Store::load(&store_path);
+        let lang = match store.settings.lang.as_str() {
+            "vi" => Lang::Vi,
+            _ => Lang::En,
+        };
+        let (tx, rx) = channel();
+        let pack_dir = resolve_pack_dir();
+        log::info!("loading pack from {}", pack_dir.display());
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            let res = anatomy_data::loader::load_pack(&pack_dir).map_err(|e| format!("{e:#}"));
+            match &res {
+                Ok(p) => log::info!(
+                    "pack '{}' loaded in {:.2}s ({} structures)",
+                    p.anatomy.pack_id,
+                    t.elapsed().as_secs_f32(),
+                    p.anatomy.structures.len()
+                ),
+                Err(e) => log::error!("pack load failed: {e}"),
+            }
+            let _ = tx.send(res);
+        });
+
+        let preset_idx = if store.presets.is_empty() { None } else { Some(0) };
+        let exam_cfg = preset_idx
+            .map(|i| store.presets[i].config.clone())
+            .unwrap_or_default();
+        let spec_checked: HashSet<String> = exam_cfg.spec_checked.iter().cloned().collect();
+        let preset_base = preset_idx.map(|i| store.presets[i].config.clone());
+
+        Self {
+            lang,
+            rx: Some(rx),
+            data: None,
+            renderer: None,
+            tex_id: None,
+            tex_size: (0, 0),
+            load_err: None,
+            cam: OrbitCamera::new(Vec3::new(0.0, 0.0, 0.9), 3.0),
+            scene: SceneState::new(0),
+            tool: Tool::Select,
+            tree_expanded: HashSet::new(),
+            depth_limit: 0,
+            search_query: String::new(),
+            search_results: Vec::new(),
+            search_dirty: true,
+            filter_systems: HashSet::new(),
+            only_visible: false,
+            store,
+            store_path,
+            show_about: false,
+            show_settings: false,
+            landmark_dlg: None,
+            exam_cfg,
+            preset_idx,
+            preset_base,
+            exam_dialog_open: false,
+            spec_expanded: HashSet::new(),
+            spec_checked,
+            exam_prompt: ExamPrompt::None,
+            confirm_start_save: false,
+            exam: None,
+            study_restore: None,
+            last_hover_pick: None,
+            last_hover_pos: None,
+        }
+    }
+
+    pub fn exam_active(&self) -> bool {
+        self.exam.is_some()
+    }
+
+    pub fn modal_open(&self) -> bool {
+        self.exam_dialog_open
+            || self.exam_prompt != ExamPrompt::None
+            || self.confirm_start_save
+            || self.landmark_dlg.is_some()
+            || self.show_about
+            || self.exam.as_ref().map_or(false, |e| e.exit_confirm)
+    }
+
+    pub fn save_store(&mut self) {
+        let lang = if self.lang == Lang::Vi { "vi" } else { "en" };
+        self.store.settings.lang = lang.to_owned();
+        self.store.save(&self.store_path);
+    }
+
+    pub fn set_tool(&mut self, tool: Tool) {
+        if self.exam_active() && !matches!(tool, Tool::Select | Tool::Knife) {
+            return;
+        }
+        self.tool = tool;
+        if tool != Tool::Select {
+            self.scene.set_hovered(None);
+        }
+    }
+
+    pub fn focus_structure(&mut self, id: u32) {
+        let Some(data) = self.data.as_ref() else {
+            return;
+        };
+        let Some(s) = data.anatomy().structures.get(id as usize) else {
+            return;
+        };
+        let b = &s.bbox;
+        let center = Vec3::from_array(b.center());
+        let radius = b.radius().clamp(0.025, 1.2);
+        self.cam.focus(center, radius);
+    }
+
+    pub fn select_structure(&mut self, id: u32, focus: bool) {
+        self.scene.set_visible(id, true);
+        self.scene.select(Some(id));
+        if focus {
+            self.focus_structure(id);
+        }
+    }
+
+    pub fn on_pack_loaded(&mut self, pack: LoadedPack) {
+        let loaded = Loaded::new(pack);
+        let b = loaded.bounds;
+        let center = Vec3::from_array(b.center());
+        let radius = b.radius().max(0.4);
+        let half_fov = 18f32.to_radians();
+        let dist = (radius / half_fov.tan()) * 1.08;
+        let mut cam = OrbitCamera::new(center, dist);
+        cam.set_home_orientation(0.32, 0.05);
+        self.cam = cam;
+
+        let n = loaded.anatomy().structures.len();
+        self.scene = SceneState::new(n);
+        apply_default_visibility(loaded.anatomy(), &mut self.scene);
+        self.tree_expanded = loaded.anatomy().roots.iter().copied().collect();
+        self.spec_expanded = tree::expand_all(loaded.anatomy());
+        self.search_dirty = true;
+        self.last_hover_pick = None;
+
+        // Validate / normalize the editor config for this anatomy.
+        if let Some(idx) = self.preset_idx {
+            if idx < self.store.presets.len() {
+                let mut cfg = self.store.presets[idx].config.clone();
+                exam::normalize_config(loaded.anatomy(), &mut cfg);
+                self.exam_cfg = cfg.clone();
+                self.spec_checked = cfg.spec_checked.iter().cloned().collect();
+                self.preset_base = Some(cfg);
+            }
+        } else {
+            let anatomy = loaded.anatomy();
+            if self.exam_cfg.systems.is_empty() && !anatomy.systems.is_empty() {
+                self.exam_cfg.systems.push(0);
+            }
+            exam::normalize_config(anatomy, &mut self.exam_cfg);
+            self.spec_checked = self.exam_cfg.spec_checked.iter().cloned().collect();
+            self.preset_base = None;
+        }
+        self.data = Some(loaded);
+    }
+
+    // =====================================================================
+    // Exam config helpers
+    // =====================================================================
+
+    pub fn snapshot_config(&self) -> ExamConfig {
+        let mut c = self.exam_cfg.clone();
+        c.spec_checked = self.spec_checked.iter().cloned().collect();
+        c.spec_checked.sort();
+        c.systems.sort_unstable();
+        c.systems.dedup();
+        c
+    }
+
+    pub fn preset_dirty(&self) -> bool {
+        match &self.preset_base {
+            Some(base) => {
+                let mut b = base.clone();
+                b.spec_checked.sort();
+                b.systems.sort_unstable();
+                self.snapshot_config() != b
+            }
+            None => true,
+        }
+    }
+
+    pub fn apply_preset(&mut self, idx: usize) {
+        let Some(p) = self.store.presets.get(idx) else {
+            return;
+        };
+        let mut cfg = p.config.clone();
+        if let Some(d) = self.data.as_ref() {
+            exam::normalize_config(d.anatomy(), &mut cfg);
+        }
+        self.exam_cfg = cfg.clone();
+        self.spec_checked = cfg.spec_checked.iter().cloned().collect();
+        self.preset_idx = Some(idx);
+        self.preset_base = Some(cfg);
+    }
+
+    pub fn delete_preset(&mut self, idx: usize) {
+        if idx < self.store.presets.len() {
+            self.store.presets.remove(idx);
+            self.save_store();
+        }
+        self.preset_idx = None;
+        self.preset_base = None;
+    }
+
+    pub fn toggle_system(&mut self, sys: u16) {
+        let mut next = self.exam_cfg.systems.clone();
+        if let Some(pos) = next.iter().position(|&s| s == sys) {
+            next.remove(pos);
+        } else {
+            next.push(sys);
+        }
+        if let Some(d) = self.data.as_ref() {
+            exam::reconfigure_systems(d.anatomy(), &mut self.exam_cfg, next);
+        } else {
+            self.exam_cfg.systems = next;
+        }
+    }
+
+    /// Check every region of the current System-mode selection.
+    pub fn system_select_all(&mut self) {
+        let Some(d) = self.data.as_ref() else {
+            return;
+        };
+        let anatomy = d.anatomy();
+        let systems = self.exam_cfg.systems.clone();
+        self.exam_cfg.regions_by_system.clear();
+        match systems.len() {
+            0 => {
+                self.exam_cfg.regions_shared.clear();
+            }
+            1 => {
+                let s = systems[0];
+                self.exam_cfg.regions_shared.clear();
+                self.exam_cfg
+                    .regions_by_system
+                    .push((s, exam::system_regions(anatomy, &[s])));
+            }
+            _ => {
+                let shared = exam::shared_regions(anatomy, &systems);
+                let shared_set: std::collections::HashSet<u32> =
+                    shared.iter().copied().collect();
+                self.exam_cfg.regions_shared = shared;
+                for &s in &systems {
+                    let own: Vec<u32> = exam::system_regions(anatomy, &[s])
+                        .into_iter()
+                        .filter(|r| !shared_set.contains(r))
+                        .collect();
+                    self.exam_cfg.regions_by_system.push((s, own));
+                }
+            }
+        }
+    }
+
+    /// Uncheck every region of the current System-mode selection.
+    pub fn system_deselect_all(&mut self) {
+        let systems = self.exam_cfg.systems.clone();
+        self.exam_cfg.regions_shared.clear();
+        self.exam_cfg.regions_by_system.clear();
+        for &s in &systems {
+            self.exam_cfg.regions_by_system.push((s, Vec::new()));
+        }
+    }
+
+    pub fn toggle_mode(&mut self, mode: PoolMode) {
+        self.exam_cfg.mode = mode;
+        if mode == PoolMode::Specification && self.spec_checked.is_empty() {
+            self.spec_select_all();
+        }
+        if mode == PoolMode::System {
+            if let Some(d) = self.data.as_ref() {
+                exam::normalize_config(d.anatomy(), &mut self.exam_cfg);
+            }
+        }
+    }
+
+    pub fn spec_select_all(&mut self) {
+        let Some(data) = self.data.as_ref() else {
+            return;
+        };
+        self.spec_checked = data
+            .anatomy()
+            .structures
+            .iter()
+            .map(|s| s.slug.clone())
+            .collect();
+    }
+
+    pub fn spec_clear_all(&mut self) {
+        self.spec_checked.clear();
+    }
+
+    // =====================================================================
+    // Exam lifecycle
+    // =====================================================================
+
+    pub fn try_start_exam(&mut self) {
+        let needs_save = self.preset_idx.is_none() || self.preset_dirty();
+        if needs_save {
+            self.confirm_start_save = true;
+        } else {
+            self.begin_exam();
+        }
+    }
+
+    pub fn begin_exam(&mut self) {
+        let Some(data) = self.data.as_ref() else {
+            return;
+        };
+        let cfg = self.snapshot_config();
+        let pool = exam::collect_pool(data.anatomy(), &cfg, &self.store.landmarks);
+        if pool.total() == 0 {
+            return;
+        }
+        let questions = exam::build_questions(data.anatomy(), &pool, &self.store.landmarks);
+        self.exam_dialog_open = false;
+        self.confirm_start_save = false;
+        self.exam_prompt = ExamPrompt::None;
+
+        // Remember where the student was so leaving the exam restores it.
+        if self.study_restore.is_none() {
+            self.study_restore = Some(StudyRestore {
+                scene: self.scene.clone(),
+                target_goal: self.cam.target_goal,
+                yaw_goal: self.cam.yaw_goal,
+                pitch_goal: self.cam.pitch_goal,
+                distance_goal: self.cam.distance_goal,
+            });
+        }
+
+        // Scene resets to the exam default at exam start: all anatomy visible
+        // (reference helpers hidden), no fade, no isolate, nothing selected,
+        // camera home.
+        if let Some(data) = self.data.as_ref() {
+            reset_scene(data.anatomy(), &mut self.scene);
+        } else {
+            self.scene.show_all();
+            self.scene.select(None);
+            self.scene.set_hovered(None);
+        }
+        self.cam.reset();
+        self.tool = Tool::Select;
+        self.last_hover_pick = None;
+        self.landmark_dlg = None;
+
+        self.exam = Some(ExamRuntime {
+            session: ExamSession::new(cfg, questions),
+            exit_confirm: false,
+        });
+    }
+
+    pub fn submit_answer(&mut self, timed_out: bool) {
+        let Some(data) = self.data.as_ref() else {
+            return;
+        };
+        let selected = self.scene.selected;
+        let point = self
+            .exam
+            .as_ref()
+            .and_then(|e| e.session.chosen_point);
+        let target_hint = self
+            .exam
+            .as_ref()
+            .and_then(|e| match e.session.current() {
+                Some(crate::exam::Question::Structure { target }) => Some(*target),
+                _ => None,
+            });
+        let Some(exam) = self.exam.as_mut() else {
+            return;
+        };
+        let correct = exam.session.submit(data.anatomy(), selected, point, timed_out);
+        if !correct {
+            if let Some(target) = target_hint {
+                // Show the correct structure with the hover glow during feedback.
+                self.scene.set_hovered(Some(target));
+            }
+        }
+    }
+
+    pub fn advance_question(&mut self) {
+        let Some(exam) = self.exam.as_mut() else {
+            return;
+        };
+        if exam.session.phase != Phase::Feedback {
+            return;
+        }
+        exam.session.next();
+        // Reset the model for the next question so knife cuts / fades / isolate
+        // from the previous question never hide the next answer. Reference
+        // helpers stay hidden.
+        if let Some(data) = self.data.as_ref() {
+            reset_scene(data.anatomy(), &mut self.scene);
+        } else {
+            self.scene.select(None);
+            self.scene.set_hovered(None);
+        }
+        self.last_hover_pick = None;
+    }
+
+    pub fn review_wrong(&mut self) {
+        let Some(exam) = self.exam.as_ref() else {
+            return;
+        };
+        let wrong = exam.session.wrong_questions();
+        if wrong.is_empty() {
+            return;
+        }
+        let cfg = exam.session.config.clone();
+        if let Some(data) = self.data.as_ref() {
+            reset_scene(data.anatomy(), &mut self.scene);
+        } else {
+            self.scene.show_all();
+            self.scene.select(None);
+            self.scene.set_hovered(None);
+        }
+        self.cam.reset();
+        self.tool = Tool::Select;
+        self.last_hover_pick = None;
+        self.exam = Some(ExamRuntime {
+            session: ExamSession::new(cfg, wrong),
+            exit_confirm: false,
+        });
+    }
+
+    pub fn exit_exam(&mut self) {
+        self.exam = None;
+        self.tool = Tool::Select;
+        self.scene.set_hovered(None);
+        self.last_hover_pick = None;
+        self.last_hover_pos = None;
+        if let Some(restore) = self.study_restore.take() {
+            let selected = restore.scene.selected;
+            self.scene = restore.scene;
+            self.scene.set_hovered(None);
+            self.scene.select(selected);
+            self.cam.target_goal = restore.target_goal;
+            self.cam.yaw_goal = restore.yaw_goal;
+            self.cam.pitch_goal = restore.pitch_goal;
+            self.cam.distance_goal = restore.distance_goal;
+        } else {
+            self.scene.select(None);
+        }
+    }
+
+    // =====================================================================
+    // Landmarks
+    // =====================================================================
+
+    pub fn open_new_landmark(&mut self, structure: u32, pos: [f32; 3], normal: [f32; 3]) {
+        self.landmark_dlg = Some(LandmarkDlg::New {
+            pos,
+            normal,
+            structure,
+            kind: LandmarkKind::Note,
+            name: String::new(),
+            note: String::new(),
+        });
+    }
+
+    pub fn open_edit_landmark(&mut self, id: u32) {
+        if let Some(l) = self.store.landmarks.iter().find(|l| l.id == id) {
+            self.landmark_dlg = Some(LandmarkDlg::Edit {
+                id: l.id,
+                kind: l.kind,
+                name: l.name.clone(),
+                note: l.note.clone(),
+            });
+        }
+    }
+
+    /// Commit the landmark dialog. `dlg` is consumed.
+    pub fn commit_landmark(&mut self, dlg: LandmarkDlg) {
+        match dlg {
+            LandmarkDlg::New {
+                pos,
+                normal,
+                structure,
+                kind,
+                name,
+                note,
+            } => {
+                let Some(data) = self.data.as_ref() else {
+                    return;
+                };
+                let anatomy = data.anatomy();
+                let Some(s) = anatomy.structures.get(structure as usize) else {
+                    return;
+                };
+                let id = self.store.next_landmark_id.max(
+                    self.store
+                        .landmarks
+                        .iter()
+                        .map(|l| l.id)
+                        .max()
+                        .unwrap_or(0)
+                        + 1,
+                );
+                self.store.next_landmark_id = id + 1;
+                let sys = s
+                    .systems
+                    .first()
+                    .map(|&i| anatomy.system_name(i, self.lang))
+                    .unwrap_or_default();
+                let entry = Landmark {
+                    id,
+                    name: name.trim().to_owned(),
+                    note,
+                    structure_slug: s.slug.clone(),
+                    structure_name: anatomy.structure_name(structure, self.lang),
+                    system_name: sys,
+                    pos,
+                    normal,
+                    kind,
+                };
+                self.store.landmarks.push(entry);
+                self.save_store();
+            }
+            LandmarkDlg::Edit {
+                id,
+                kind,
+                name,
+                note,
+            } => {
+                if let Some(l) = self.store.landmarks.iter_mut().find(|l| l.id == id) {
+                    l.kind = kind;
+                    l.name = name.trim().to_owned();
+                    l.note = note;
+                }
+                self.save_store();
+            }
+        }
+    }
+
+    pub fn delete_landmark(&mut self, id: u32) {
+        self.store.landmarks.retain(|l| l.id != id);
+        self.save_store();
+    }
+
+    // =====================================================================
+    // Shortcuts
+    // =====================================================================
+
+    pub fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.modal_open() || self.data.is_none() {
+            if !self.modal_open() {
+                if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    self.scene.select(None);
+                }
+            }
+            return;
+        }
+        let (undo, redo) = ctx.input(|i| {
+            let m = i.modifiers;
+            let undo = m.command && !m.shift && !m.alt && i.key_pressed(Key::Z);
+            let redo = m.command
+                && !m.alt
+                && ((m.shift && i.key_pressed(Key::Z)) || (!m.shift && i.key_pressed(Key::Y)));
+            (undo, redo)
+        });
+        if undo || redo {
+            // Knife history is only meaningful in study mode and while
+            // answering an exam question (same phases where Knife is usable).
+            let allowed = match &self.exam {
+                None => true,
+                Some(e) => e.session.phase == Phase::Answering,
+            };
+            if allowed {
+                if undo {
+                    self.scene.undo_knife();
+                } else {
+                    self.scene.redo_knife();
+                }
+            }
+            return;
+        }
+        let keys = ctx.input(|i| {
+            let plain = !i.modifiers.command && !i.modifiers.alt;
+            (
+                plain && i.key_pressed(Key::V),
+                plain && i.key_pressed(Key::K),
+                plain && i.key_pressed(Key::F),
+                plain && i.key_pressed(Key::I),
+                plain && i.key_pressed(Key::L),
+                plain && i.key_pressed(Key::Escape),
+                plain && i.key_pressed(Key::Enter),
+            )
+        });
+        if keys.0 {
+            self.set_tool(Tool::Select);
+        }
+        if keys.1 {
+            self.set_tool(Tool::Knife);
+        }
+        if keys.2 {
+            self.set_tool(Tool::Fade);
+        }
+        if keys.3 {
+            self.set_tool(Tool::Isolate);
+        }
+        if keys.4 {
+            self.set_tool(Tool::Landmark);
+        }
+        if keys.5 {
+            self.scene.select(None);
+        }
+        if keys.6 {
+            if let Some(exam) = self.exam.as_ref() {
+                match exam.session.phase {
+                    Phase::Answering => {
+                        let ready = match exam.session.current() {
+                            Some(crate::exam::Question::Structure { .. }) => {
+                                self.scene.selected.is_some()
+                            }
+                            Some(crate::exam::Question::Landmark { .. }) => {
+                                exam.session.chosen_point.is_some()
+                            }
+                            None => false,
+                        };
+                        if ready {
+                            self.submit_answer(false);
+                        }
+                    }
+                    Phase::Feedback => self.advance_question(),
+                    Phase::Finished => {}
+                }
+            }
+        }
+        self.refresh_search();
+    }
+
+    pub fn refresh_search(&mut self) {
+        if !self.search_dirty {
+            return;
+        }
+        self.search_dirty = false;
+        if self.search_query.trim().is_empty() {
+            self.search_results.clear();
+            return;
+        }
+        let Some(data) = self.data.as_ref() else {
+            return;
+        };
+        let systems: Vec<u16> = self.filter_systems.iter().copied().collect();
+        let scene = if self.only_visible {
+            Some((&self.scene, self.only_visible))
+        } else {
+            None
+        };
+        self.search_results = data.search.search(
+            data.anatomy(),
+            &self.search_query,
+            &systems,
+            scene,
+            200,
+        );
+    }
+}
+
+fn resolve_pack_dir() -> PathBuf {
+    let args: Vec<String> = std::env::args().collect();
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--pack" && i + 1 < args.len() {
+            return PathBuf::from(&args[i + 1]);
+        }
+        i += 1;
+    }
+    if let Ok(p) = std::env::var("RUSTONANA_PACK") {
+        let p = PathBuf::from(p);
+        if p.exists() {
+            return p;
+        }
+    }
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        cands.push(cwd.join("assets").join("packs").join("za-anatomy"));
+        cands.push(cwd.join("packs").join("za-anatomy"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join("assets").join("packs").join("za-anatomy"));
+            cands.push(dir.join("packs").join("za-anatomy"));
+            cands.push(dir.join("..").join("..").join("assets").join("packs").join("za-anatomy"));
+            cands.push(dir.join("..").join("..").join("..").join("assets").join("packs").join("za-anatomy"));
+        }
+    }
+    for c in &cands {
+        if c.join("anatomy.json").exists() {
+            return c.clone();
+        }
+    }
+    cands
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from("assets").join("packs").join("za-anatomy"))
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Poll the background pack loader.
+        if let Some(rx) = &self.rx {
+            match rx.try_recv() {
+                Ok(Ok(pack)) => {
+                    self.rx = None;
+                    self.on_pack_loaded(pack);
+                }
+                Ok(Err(e)) => {
+                    self.rx = None;
+                    self.load_err = Some(e);
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.rx = None;
+                    self.load_err = Some("loader thread stopped unexpectedly".to_owned());
+                }
+            }
+        }
+
+        // Build the GPU renderer once both the pack and wgpu are available.
+        if self.renderer.is_none() {
+            if let (Some(data), Some(rs)) = (self.data.as_ref(), frame.wgpu_render_state()) {
+                self.renderer = Some(Renderer::new(&rs.device, &rs.queue, &data.pack));
+                self.tex_id = None;
+                self.tex_size = (0, 0);
+            }
+        }
+
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
+        self.cam.update(dt);
+        if self.cam.is_moving() {
+            ctx.request_repaint();
+        }
+
+        // Exam timers.
+        let mut question_timeout = false;
+        if let Some(exam) = self.exam.as_mut() {
+            if exam.session.phase != Phase::Finished {
+                match exam.session.tick_outcome(dt) {
+                    Tick::QuestionTimeout => question_timeout = true,
+                    Tick::ExamTimeout => exam.session.finish(),
+                    Tick::None => {}
+                }
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        }
+        if question_timeout {
+            self.submit_answer(true);
+        }
+
+        self.handle_shortcuts(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if self.load_err.is_some() || self.data.is_none() || self.renderer.is_none() {
+            self.ui_loading(ui);
+            return;
+        }
+
+        let style = ctx.global_style();
+        let avail_w = ui.available_width();
+        let compact = avail_w < 1080.0;
+        let side_default = if avail_w < 880.0 {
+            238.0
+        } else if avail_w < 1240.0 {
+            280.0
+        } else {
+            335.0
+        };
+        let side_min = if avail_w < 880.0 { 190.0 } else { 250.0 };
+        let side_max = if compact { 360.0 } else { 520.0 };
+        let panel = theme::panel_frame(&style);
+        egui::Panel::top("topbar")
+            .frame(panel)
+            .show(ui, |ui| self.ui_topbar(ui));
+
+        let left_frame = theme::panel_frame(&style);
+        egui::Panel::left("left_panel")
+            .resizable(true)
+            .default_size(side_default)
+            .min_size(side_min)
+            .max_size(side_max)
+            .frame(left_frame)
+            .show(ui, |ui| {
+                if self.exam.is_some() {
+                    self.ui_exam_panel(ui);
+                } else {
+                    self.ui_sidebar(ui);
+                }
+            });
+
+        if self.exam.is_none() && avail_w - side_default * 2.0 > 180.0 {
+            let right_frame = theme::panel_frame(&style);
+            egui::Panel::right("right_panel")
+                .resizable(true)
+                .default_size(side_default)
+                .min_size(side_min)
+                .max_size(side_max)
+                .frame(right_frame)
+                .show(ui, |ui| self.ui_details(ui));
+        }
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::central_panel(&style)
+                    .fill(theme::BG_DEEP)
+                    .inner_margin(Margin::same(0)),
+            )
+            .show(ui, |ui| self.ui_viewport(ui, frame));
+
+        self.ui_modals(&ctx);
+    }
+}
+
+impl App {
+    fn ui_loading(&mut self, ui: &mut egui::Ui) {
+        ui.ctx().request_repaint();
+        let ctx = ui.ctx().clone();
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::central_panel(&ctx.global_style())
+                    .fill(theme::BG_DEEP)
+                    .inner_margin(Margin::same(24)),
+            )
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.32);
+                    ui.label(
+                        RichText::new("RustOnAna")
+                            .size(34.0)
+                            .strong()
+                            .color(theme::ACCENT),
+                    );
+                    ui.label(
+                        RichText::new(tr(self.lang, "3D Anatomy · Learning Studio", "Giải phẫu 3D · Học tập"))
+                            .size(15.0)
+                            .color(theme::TEXT_DIM),
+                    );
+                    ui.add_space(28.0);
+                    if let Some(err) = &self.load_err {
+                        ui.colored_label(theme::ERR_COLOR, tr(self.lang, "Could not load the anatomy pack:", "Không thể tải gói giải phẫu:"));
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(err).color(theme::TEXT).monospace());
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(tr(
+                                self.lang,
+                                "Pass --pack <dir> or set RUSTONANA_PACK to the pack folder.",
+                                "Truyền --pack <thư mục> hoặc đặt RUSTONANA_PACK tới thư mục gói.",
+                            ))
+                            .color(theme::TEXT_DIM),
+                        );
+                    } else {
+                        ui.spinner();
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(tr(self.lang, "Loading anatomy pack…", "Đang tải gói giải phẫu…"))
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                });
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anatomy_core::{NodeKind, Structure, TreeNode};
+
+    fn test_anatomy() -> Anatomy {
+        Anatomy {
+            nodes: vec![
+                TreeNode {
+                    slug: "system".into(),
+                    name_en: "System".into(),
+                    kind: NodeKind::System,
+                    structures: vec![0],
+                    ..Default::default()
+                },
+                TreeNode {
+                    slug: "reference".into(),
+                    name_en: "Reference lines, planes & movements".into(),
+                    kind: NodeKind::Reference,
+                    children: vec![2],
+                    ..Default::default()
+                },
+                TreeNode {
+                    slug: "reference-planes".into(),
+                    name_en: "Reference planes".into(),
+                    kind: NodeKind::Reference,
+                    parent: Some(1),
+                    structures: vec![1],
+                    ..Default::default()
+                },
+            ],
+            roots: vec![0, 1],
+            structures: vec![
+                Structure {
+                    id: 0,
+                    slug: "a".into(),
+                    node: 0,
+                    ..Default::default()
+                },
+                Structure {
+                    id: 1,
+                    slug: "b".into(),
+                    node: 2,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn reset_scene_hides_reference_and_restores_visibility() {
+        let anatomy = test_anatomy();
+        let mut scene = SceneState::new(2);
+        scene.knife_hide(0);
+        scene.knife_hide(1);
+        assert!(scene.can_undo_knife());
+        reset_scene(&anatomy, &mut scene);
+        assert!(scene.is_visible(0), "anatomy structure must be visible after reset");
+        assert!(!scene.is_visible(1), "reference structure must stay hidden");
+        assert!(!scene.can_undo_knife());
+        assert!(scene.selected.is_none());
+    }
+
+    #[test]
+    fn default_visibility_and_reset_keep_reference_hidden() {
+        let anatomy = test_anatomy();
+        let mut scene = SceneState::new(2);
+        apply_default_visibility(&anatomy, &mut scene);
+        assert!(scene.is_visible(0));
+        assert!(!scene.is_visible(1));
+        scene.show_all();
+        assert!(scene.is_visible(1));
+        reset_scene(&anatomy, &mut scene);
+        assert!(scene.is_visible(0));
+        assert!(!scene.is_visible(1));
+    }
+}

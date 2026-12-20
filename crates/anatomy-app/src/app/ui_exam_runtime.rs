@@ -1,0 +1,678 @@
+//! Left-side panel shown while an exam session is running: question prompt,
+//! timers, feedback, results and the wrong-answer review list.
+
+use super::App;
+use crate::exam::{Phase, QResult, Question};
+use crate::theme::{self, tr};
+use anatomy_core::Lang;
+use eframe::egui::{
+    self, Align, Color32, Layout, RichText, ScrollArea, Stroke, Vec2,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RtAct {
+    None,
+    Submit,
+    Next,
+    Review,
+    Exit,
+}
+
+fn fmt_time(secs: f32) -> String {
+    let s = secs.max(0.0).ceil() as u32;
+    format!("{:02}:{:02}", s / 60, s % 60)
+}
+
+fn status_line(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(RichText::new(label).size(12.5).color(theme::TEXT_DIM));
+        ui.label(RichText::new(value).size(12.5).strong().color(color));
+    });
+}
+
+impl App {
+    pub fn ui_exam_panel(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let Some(data) = self.data.as_ref() else {
+            return;
+        };
+        let anatomy = data.anatomy();
+        let Some(runtime) = self.exam.as_ref() else {
+            return;
+        };
+        let s = &runtime.session;
+        let phase = s.phase;
+        let total = s.total_questions();
+        let index = s.index;
+        let selected = self.scene.selected;
+        let mut act = RtAct::None;
+
+        ui.vertical(|ui| {
+            // ---- header -------------------------------------------------
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr(lang, "Exam", "Kiểm tra"))
+                        .size(18.0)
+                        .strong()
+                        .color(theme::ACCENT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if phase == Phase::Finished {
+                        let pct = if total > 0 {
+                            s.correct_count() as f32 / total as f32 * 100.0
+                        } else {
+                            0.0
+                        };
+                        ui.label(
+                            RichText::new(format!("{:.0}%", pct))
+                                .size(15.0)
+                                .strong()
+                                .color(theme::ACCENT_SOFT),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}: {} / {}",
+                                tr(lang, "Correct", "Đúng"),
+                                s.correct_count(),
+                                s.results.len()
+                            ))
+                            .size(12.5)
+                            .color(theme::TEXT_DIM),
+                        );
+                    }
+                });
+            });
+
+            // ---- global timer -------------------------------------------
+            if phase != Phase::Finished {
+                if let Some(rem) = s.total_remaining {
+                    let started = s.started_total_seconds.unwrap_or(1.0).max(1.0);
+                    let frac = (rem / started).clamp(0.0, 1.0);
+                    let color = if frac < 0.15 {
+                        theme::ERR_COLOR
+                    } else if frac < 0.35 {
+                        theme::ACCENT
+                    } else {
+                        theme::INFO_COLOR
+                    };
+                    ui.add_space(2.0);
+                    ui.add(
+                        egui::ProgressBar::new(frac)
+                            .desired_width(ui.available_width())
+                            .fill(color)
+                            .text(format!("⏱ {}", fmt_time(rem))),
+                    );
+                }
+                if s.config.timer_mode == crate::store::TimerMode::PerQuestion {
+                    let total_q = s.config.per_question_seconds.max(1) as f32;
+                    let rem = s.q_remaining.max(0.0);
+                    let frac = (rem / total_q).clamp(0.0, 1.0);
+                    let color = if frac < 0.25 {
+                        theme::ERR_COLOR
+                    } else {
+                        theme::ACCENT
+                    };
+                    if phase == Phase::Answering {
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .desired_width(ui.available_width())
+                                .fill(color)
+                                .text(format!(
+                                    "{}: {} s",
+                                    tr(lang, "Time left", "Còn lại"),
+                                    fmt_time(rem)
+                                )),
+                        );
+                    }
+                }
+            }
+
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+
+            match phase {
+                Phase::Answering => {
+                    let Some(question) = s.current() else {
+                        return;
+                    };
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {} / {}",
+                            tr(lang, "Question", "Câu"),
+                            index + 1,
+                            total
+                        ))
+                        .size(12.5)
+                        .strong()
+                        .color(theme::TEXT_DIM),
+                    );
+                    ui.add_space(4.0);
+
+                    let ready;
+                    match question {
+                        Question::Structure { target } => {
+                            let name = anatomy.structure_name(*target, lang);
+                            ui.label(
+                                RichText::new(tr(lang, "Find and select:", "Tìm và chọn:"))
+                                    .size(13.0)
+                                    .color(theme::TEXT_DIM),
+                            );
+                            ui.add_space(2.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(name)
+                                        .size(23.0)
+                                        .strong()
+                                        .color(theme::ACCENT_SOFT),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(6.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(tr(
+                                        lang,
+                                        "Click the matching structure in the 3D viewport, then submit. Double-click is disabled during the exam.",
+                                        "Nhấp cấu trúc tương ứng trong khung 3D rồi nộp. Nhấp đúp bị tắt trong khi thi.",
+                                    ))
+                                    .size(12.5)
+                                    .color(theme::TEXT_DIM),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(8.0);
+                            egui::Frame::NONE
+                                .fill(theme::BG_CARD)
+                                .stroke(Stroke::new(1.0, theme::BORDER))
+                                .corner_radius(8)
+                                .inner_margin(egui::Margin::same(10))
+                                .show(ui, |ui| {
+                                    match selected {
+                                        Some(_) => {
+                                            ui.label(
+                                                RichText::new(tr(
+                                                    lang,
+                                                    "Structure selected ✓ — ready to submit",
+                                                    "Đã chọn cấu trúc ✓ — sẵn sàng nộp",
+                                                ))
+                                                .size(12.5)
+                                                .strong()
+                                                .color(theme::ACCENT_SOFT),
+                                            );
+                                        }
+                                        None => {
+                                            ui.label(
+                                                RichText::new(tr(
+                                                    lang,
+                                                    "Nothing selected yet — click a structure in the viewport.",
+                                                    "Chưa chọn gì — hãy nhấp một cấu trúc trong khung 3D.",
+                                                ))
+                                                .size(12.5)
+                                                .color(theme::TEXT_DIM),
+                                            );
+                                        }
+                                    }
+                                });
+                            ready = selected.is_some();
+                        }
+                        Question::Landmark { name, .. } => {
+                            ui.label(
+                                RichText::new(tr(lang, "Place a dot on:", "Đặt điểm lên:"))
+                                    .size(13.0)
+                                    .color(theme::TEXT_DIM),
+                            );
+                            ui.add_space(2.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(name.clone())
+                                        .size(23.0)
+                                        .strong()
+                                        .color(theme::ACCENT_SOFT),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(6.0);
+                            let tol_cm = anatomy.body_height_m * s.config.penalty_ratio * 100.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "{} {:.0} cm (1/{:.0} {}, {:.1}%). {}",
+                                        tr(
+                                            lang,
+                                            "Click the model surface at this landmark. The dot counts as correct if it lands within",
+                                            "Nhấp lên bề mặt mô hình tại điểm mốc này. Điểm được tính đúng nếu nằm trong phạm vi"
+                                        ),
+                                        tol_cm,
+                                        (1.0 / s.config.penalty_ratio.max(1e-4)).round(),
+                                        tr(lang, "of body height", "chiều cao cơ thể"),
+                                        s.config.penalty_ratio * 100.0,
+                                        tr(
+                                            lang,
+                                            "Click again to move the dot.",
+                                            "Nhấp lại để di chuyển điểm."
+                                        ),
+                                    ))
+                                    .size(12.5)
+                                    .color(theme::TEXT_DIM),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(8.0);
+                            egui::Frame::NONE
+                                .fill(theme::BG_CARD)
+                                .stroke(Stroke::new(1.0, theme::BORDER))
+                                .corner_radius(8)
+                                .inner_margin(egui::Margin::same(10))
+                                .show(ui, |ui| {
+                                    if s.chosen_point.is_some() {
+                                        status_line(
+                                            ui,
+                                            tr(lang, "Dot placed:", "Đã đặt điểm:"),
+                                            tr(lang, "ready to submit", "sẵn sàng nộp"),
+                                            theme::OK_COLOR,
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new(tr(
+                                                lang,
+                                                "No dot placed yet — click the surface in the viewport.",
+                                                "Chưa đặt điểm — hãy nhấp lên bề mặt trong khung 3D.",
+                                            ))
+                                            .size(12.5)
+                                            .color(theme::TEXT_DIM),
+                                        );
+                                    }
+                                });
+                            ready = s.chosen_point.is_some();
+                        }
+                    }
+
+                    ui.add_space(12.0);
+                    let btn = theme::primary_button(
+                        RichText::new(format!(
+                            "{}  (Enter ↵)",
+                            tr(lang, "Submit answer", "Nộp câu trả lời")
+                        ))
+                        .strong()
+                        .size(14.0)
+                        .color(Color32::from_rgb(24, 18, 6)),
+                    );
+                    if ui
+                        .add_enabled(ready, btn)
+                        .on_hover_text(tr(
+                            lang,
+                            "Submit the current selection / dot and see the result.",
+                            "Nộp lựa chọn / điểm hiện tại và xem kết quả.",
+                        ))
+                        .clicked()
+                    {
+                        act = RtAct::Submit;
+                    }
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr(
+                                lang,
+                                "Knife (K): while answering a structure question you may hide a blocking structure with the Knife tool (Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo). The model resets when you move to the next question.",
+                                "Dao mổ (K): khi đang trả lời câu hỏi cấu trúc, bạn có thể dùng Dao mổ để ẩn cấu trúc che khuất (Ctrl+Z hoàn tác, Ctrl+Y / Ctrl+Shift+Z làm lại). Model sẽ được đặt lại khi chuyển sang câu tiếp theo.",
+                            ))
+                            .size(11.5)
+                            .color(theme::TEXT_DIM),
+                        )
+                        .wrap(),
+                    );
+                    let _ = ready;
+                }
+                Phase::Feedback => {
+                    let Some(res) = s.results.last() else {
+                        return;
+                    };
+                    let is_last = index + 1 >= total;
+                    let (title, color) = if res.correct {
+                        (tr(lang, "✓ Correct", "✓ Chính xác"), theme::OK_COLOR)
+                    } else if res.timed_out {
+                        (tr(lang, "⏱ Time's up", "⏱ Hết giờ"), theme::ERR_COLOR)
+                    } else {
+                        (tr(lang, "✗ Incorrect", "✗ Chưa đúng"), theme::ERR_COLOR)
+                    };
+                    egui::Frame::NONE
+                        .fill(theme::BG_CARD)
+                        .stroke(Stroke::new(1.5, color))
+                        .corner_radius(9)
+                        .inner_margin(egui::Margin::same(14))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(title).size(22.0).strong().color(color));
+                            ui.add_space(6.0);
+                            ui.add(egui::Label::new(feedback_detail(anatomy, lang, s.config.penalty_ratio, res)).wrap());
+                        });
+
+                    ui.add_space(12.0);
+                    let label = if is_last {
+                        tr(lang, "See results", "Xem kết quả")
+                    } else {
+                        tr(lang, "Next question", "Câu tiếp theo")
+                    };
+                    let btn = theme::primary_button(
+                        RichText::new(format!("{label}  (Enter ↵)"))
+                            .strong()
+                            .size(14.0)
+                            .color(Color32::from_rgb(24, 18, 6)),
+                    );
+                    if ui.add(btn).clicked() {
+                        act = RtAct::Next;
+                    }
+                    if !res.correct && matches!(res.question, Question::Structure { .. }) {
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(tr(
+                                    lang,
+                                    "The correct structure is highlighted in amber in the 3D view.",
+                                    "Cấu trúc đúng đang được tô sáng màu cam trong khung 3D.",
+                                ))
+                                .size(11.5)
+                                .color(theme::TEXT_DIM),
+                            )
+                            .wrap(),
+                        );
+                    }
+                }
+                Phase::Finished => {
+                    let correct = s.correct_count();
+                    let pct = if total > 0 {
+                        correct as f32 / total as f32 * 100.0
+                    } else {
+                        0.0
+                    };
+                    egui::Frame::NONE
+                        .fill(theme::BG_CARD)
+                        .stroke(Stroke::new(1.0, theme::BORDER))
+                        .corner_radius(9)
+                        .inner_margin(egui::Margin::same(14))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(tr(lang, "Exam finished", "Đã hoàn thành bài kiểm tra"))
+                                    .size(14.0)
+                                    .color(theme::TEXT_DIM),
+                            );
+                            ui.label(
+                                RichText::new(format!("{:.0}%", pct))
+                                    .size(34.0)
+                                    .strong()
+                                    .color(if pct >= 80.0 {
+                                        theme::OK_COLOR
+                                    } else if pct >= 50.0 {
+                                        theme::ACCENT
+                                    } else {
+                                        theme::ERR_COLOR
+                                    }),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {} / {}",
+                                    tr(lang, "Correct answers:", "Số câu đúng:"),
+                                    correct,
+                                    total
+                                ))
+                                .size(13.0)
+                                .color(theme::TEXT),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {}",
+                                    tr(lang, "Time spent:", "Thời gian làm bài:"),
+                                    fmt_time(s.elapsed)
+                                ))
+                                .size(12.5)
+                                .color(theme::TEXT_DIM),
+                            );
+                        });
+
+                    let wrong: Vec<&QResult> = s.results.iter().filter(|r| !r.correct).collect();
+                    ui.add_space(10.0);
+                    if wrong.is_empty() {
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "Perfect! There are no wrong answers to review.",
+                                "Tuyệt vời! Không có câu sai nào để ôn lại.",
+                            ))
+                            .size(13.0)
+                            .color(theme::OK_COLOR),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} ({})",
+                                tr(lang, "Wrong answers", "Các câu sai"),
+                                wrong.len()
+                            ))
+                            .size(13.0)
+                            .strong()
+                            .color(theme::TEXT),
+                        );
+                        ui.add_space(2.0);
+                        let avail = ui.available_height();
+                        ScrollArea::vertical()
+                            .id_salt("wrong_list")
+                            .max_height((avail - 64.0).max(120.0))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                for (k, res) in wrong.iter().enumerate() {
+                                    wrong_card(ui, lang, anatomy, s.config.penalty_ratio, k + 1, res);
+                                }
+                            });
+                    }
+
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if !wrong.is_empty() {
+                            let label = if lang == Lang::Vi {
+                                format!("Ôn lại {} câu sai", wrong.len())
+                            } else {
+                                format!("Review {} wrong question(s)", wrong.len())
+                            };
+                            let btn = theme::primary_button(
+                                RichText::new(label)
+                                    .strong()
+                                    .color(Color32::from_rgb(24, 18, 6)),
+                            );
+                            if ui
+                                .add(btn)
+                                .on_hover_text(tr(
+                                    lang,
+                                    "Start a new exam session containing only these wrong questions.",
+                                    "Bắt đầu phiên thi mới chỉ gồm các câu sai này.",
+                                ))
+                                .clicked()
+                            {
+                                act = RtAct::Review;
+                            }
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(tr(lang, "Back to study", "Quay lại học"))
+                                        .color(theme::TEXT),
+                                )
+                                .min_size(Vec2::new(0.0, 32.0)),
+                            )
+                            .clicked()
+                        {
+                            act = RtAct::Exit;
+                        }
+                    });
+                }
+            }
+        });
+
+        match act {
+            RtAct::None => {}
+            RtAct::Submit => self.submit_answer(false),
+            RtAct::Next => self.advance_question(),
+            RtAct::Review => self.review_wrong(),
+            RtAct::Exit => self.exit_exam(),
+        }
+    }
+}
+
+/// One-line-ish description used in the feedback card.
+fn feedback_detail(
+    anatomy: &anatomy_core::Anatomy,
+    lang: Lang,
+    penalty_ratio: f32,
+    res: &QResult,
+) -> RichText {
+    let text = match &res.question {
+        Question::Structure { target } => {
+            let target_name = anatomy.structure_name(*target, lang);
+            let mut lines = vec![format!(
+                "{} {}",
+                tr(lang, "The structure is:", "Cấu trúc đúng là:"),
+                target_name
+            )];
+            if !res.correct {
+                match res.chosen {
+                    Some(c) => lines.push(format!(
+                        "{} {}",
+                        tr(lang, "You chose:", "Bạn đã chọn:"),
+                        anatomy.structure_name(c, lang)
+                    )),
+                    None => lines.push(
+                        tr(
+                            lang,
+                            "You did not select any structure.",
+                            "Bạn chưa chọn cấu trúc nào.",
+                        )
+                        .to_owned(),
+                    ),
+                }
+            }
+            lines.join("\n")
+        }
+        Question::Landmark { name, .. } => {
+            let mut lines = vec![format!(
+                "{} {}",
+                tr(lang, "Landmark:", "Điểm mốc:"),
+                name
+            )];
+            let bh = anatomy.body_height_m;
+            match res.ratio {
+                Some(r) => {
+                    lines.push(format!(
+                        "{} {:.1} cm ({:.1}% {}); {} {:.1}% (≈ {:.1} cm)",
+                        tr(lang, "Your dot is", "Điểm của bạn cách"),
+                        r * bh * 100.0,
+                        r * 100.0,
+                        tr(lang, "of body height", "chiều cao cơ thể"),
+                        tr(lang, "allowed:", "cho phép:"),
+                        penalty_ratio * 100.0,
+                        penalty_ratio * bh * 100.0
+                    ));
+                }
+                None => lines.push(
+                    tr(
+                        lang,
+                        "No dot was placed on the model.",
+                        "Bạn chưa đặt điểm nào lên mô hình.",
+                    )
+                    .to_owned(),
+                ),
+            }
+            lines.join("\n")
+        }
+    };
+    RichText::new(text).size(13.5).color(theme::TEXT)
+}
+
+/// Compact wrong-answer card: question ↔ chosen ↔ answer.
+fn wrong_card(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    anatomy: &anatomy_core::Anatomy,
+    penalty_ratio: f32,
+    n: usize,
+    res: &QResult,
+) {
+    egui::Frame::NONE
+        .fill(theme::BG_CARD)
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(7)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.label(
+                    RichText::new(format!("#{n}"))
+                        .size(12.0)
+                        .strong()
+                        .color(theme::ERR_COLOR),
+                );
+                let q = match &res.question {
+                    Question::Structure { target } => format!(
+                        "{} {}",
+                        tr(lang, "Find:", "Tìm:"),
+                        anatomy.structure_name(*target, lang)
+                    ),
+                    Question::Landmark { name, .. } => {
+                        format!("{} {name}", tr(lang, "Place dot:", "Đặt điểm:"))
+                    }
+                };
+                ui.label(RichText::new(q).size(12.5).strong().color(theme::TEXT));
+            });
+            ui.add_space(3.0);
+            let (chosen_txt, answer_txt) = match &res.question {
+                Question::Structure { target } => {
+                    let name = anatomy.structure_name(*target, lang);
+                    let chosen = match res.chosen {
+                        Some(c) => anatomy.structure_name(c, lang),
+                        None => tr(lang, "— nothing —", "— không chọn —").to_owned(),
+                    };
+                    (chosen, name)
+                }
+                Question::Landmark { .. } => {
+                    let bh = anatomy.body_height_m;
+                    let chosen = match res.ratio {
+                        Some(r) => format!("{:.1} cm ({:.1}%)", r * bh * 100.0, r * 100.0),
+                        None => tr(lang, "— no dot —", "— không có điểm —").to_owned(),
+                    };
+                    (
+                        chosen,
+                        format!(
+                            "{} ({:.1}%)",
+                            tr(lang, "marked spot", "điểm mốc trên mô hình"),
+                            penalty_ratio * 100.0
+                        ),
+                    )
+                }
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(
+                    RichText::new(format!("{}:", tr(lang, "Chosen", "Đã chọn")))
+                        .size(11.5)
+                        .color(theme::TEXT_DIM),
+                );
+                ui.label(RichText::new(chosen_txt).size(12.0).color(theme::ERR_COLOR));
+                ui.label(RichText::new("↔").size(11.5).color(theme::TEXT_DIM));
+                ui.label(
+                    RichText::new(format!("{}:", tr(lang, "Answer", "Đáp án")))
+                        .size(11.5)
+                        .color(theme::TEXT_DIM),
+                );
+                ui.label(RichText::new(answer_txt).size(12.0).color(theme::OK_COLOR));
+            });
+            if res.timed_out {
+                ui.label(
+                    RichText::new(tr(lang, "(timed out)", "(hết giờ)"))
+                        .size(11.0)
+                        .color(theme::ACCENT),
+                );
+            }
+        });
+}

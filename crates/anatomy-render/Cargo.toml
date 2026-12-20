@@ -1,0 +1,12 @@
+[package]
+name = "anatomy-render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anatomy-core.workspace = true
+anatomy-data.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+log.workspace = true
+wgpu.workspace = true

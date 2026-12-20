@@ -1,0 +1,19 @@
+[package]
+name = "anatomy-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "anatomy-cli"
+path = "src/main.rs"
+
+[dependencies]
+anatomy-core.workspace = true
+anatomy-data.workspace = true
+anyhow.workspace = true
+bytemuck.workspace = true
+meshopt.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true

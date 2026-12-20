@@ -1,0 +1,23 @@
+[package]
+name = "anatomy-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "anatomy-app"
+path = "src/main.rs"
+
+[dependencies]
+anatomy-core.workspace = true
+anatomy-data.workspace = true
+anatomy-render.workspace = true
+anyhow.workspace = true
+eframe.workspace = true
+egui.workspace = true
+env_logger.workspace = true
+glam.workspace = true
+log.workspace = true
+pollster.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true

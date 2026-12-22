@@ -5,8 +5,10 @@
 //!   anatomy-cli i18n export-names [--pack DIR]
 //!   anatomy-cli i18n import-names --file FILE [--pack DIR]
 //!   anatomy-cli i18n export-notes --system N --out FILE [--pack DIR]
+//!   anatomy-cli detail-levels [--pack DIR] [--overrides FILE] [--report FILE]
 //!   anatomy-cli info [--pack DIR]
 
+mod detail;
 mod glb;
 mod pack;
 
@@ -35,10 +37,11 @@ fn main() -> Result<()> {
                 "usage: anatomy-cli i18n <export-names|import-names|export-notes> [options]"
             ),
         },
+        Some("detail-levels") => cmd_detail_levels(&args[1..]),
         Some("info") => cmd_info(&args[1..]),
         _ => {
             eprintln!(
-                "anatomy-cli\n\ncommands:\n  pack build [--raw DIR] [--out DIR] [--error F] [--ratio F]\n  i18n export-names [--pack DIR]\n  i18n import-names --file FILE [--pack DIR]\n  i18n export-notes --system N --out FILE [--pack DIR]\n  info [--pack DIR]"
+                "anatomy-cli\n\ncommands:\n  pack build [--raw DIR] [--out DIR] [--error F] [--ratio F]\n  i18n export-names [--pack DIR]\n  i18n import-names --file FILE [--pack DIR]\n  i18n export-notes --system N --out FILE [--pack DIR]\n  detail-levels [--pack DIR] [--overrides FILE] [--report FILE]\n  info [--pack DIR]"
             );
             Ok(())
         }
@@ -68,7 +71,47 @@ fn cmd_pack_build(args: &[String]) -> Result<()> {
     if let Some(v) = arg(args, "--min-tris") {
         opts.min_tris = v.parse().context("--min-tris")?;
     }
+    opts.overrides = arg(args, "--overrides").map(PathBuf::from);
     pack::build(&opts)
+}
+
+fn cmd_detail_levels(args: &[String]) -> Result<()> {
+    let dir = pack_dir(args);
+    let anat_path = dir.join("anatomy.json");
+    let text = std::fs::read_to_string(&anat_path)
+        .with_context(|| format!("reading {}", anat_path.display()))?;
+    let mut anatomy: anatomy_core::Anatomy = serde_json::from_str(&text)?;
+    let overrides = arg(args, "--overrides")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("tools/detail_levels/overrides.toml"));
+    let overrides_opt = if overrides.exists() {
+        Some(overrides.as_path())
+    } else if arg(args, "--overrides").is_some() {
+        bail!("overrides file not found: {}", overrides.display());
+    } else {
+        None
+    };
+    let summary = detail::assign_detail_levels(&mut anatomy, overrides_opt)?;
+    std::fs::write(&anat_path, serde_json::to_vec(&anatomy)?)?;
+    let report = arg(args, "--report")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dir.join("detail_levels_report.csv"));
+    detail::write_report(&anatomy, &summary, &report)?;
+    println!("detail levels (version {}):", anatomy.detail_level_version);
+    for (name, counts) in &summary {
+        println!(
+            "  {:<36} L1={:<4} L2={:<4} L3={:<4} L4={:<4} L5={:<4} total={}",
+            name,
+            counts[0],
+            counts[1],
+            counts[2],
+            counts[3],
+            counts[4],
+            counts.iter().sum::<usize>()
+        );
+    }
+    println!("report: {}", report.display());
+    Ok(())
 }
 
 fn load_anatomy(dir: &Path) -> Result<anatomy_core::Anatomy> {

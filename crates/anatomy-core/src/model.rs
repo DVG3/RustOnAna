@@ -184,6 +184,13 @@ pub struct Structure {
     pub note_id: Option<u32>,
     #[serde(default)]
     pub triangle_count: u32,
+    /// Progressive detail level 1..=5 (cumulative: shown when active level >= this).
+    #[serde(default = "default_detail_level")]
+    pub detail_level: u8,
+}
+
+fn default_detail_level() -> u8 {
+    5
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -236,9 +243,15 @@ pub struct Anatomy {
     pub materials: Vec<MaterialDef>,
     #[serde(default)]
     pub notes: Vec<Note>,
+    /// 0/absent = pack has no detail-level classification (UI disables Levels mode).
+    #[serde(default)]
+    pub detail_level_version: u32,
 }
 
 impl Anatomy {
+    pub fn has_detail_levels(&self) -> bool {
+        self.detail_level_version > 0
+    }
     pub fn structure_name(&self, id: u32, lang: Lang) -> String {
         let Some(s) = self.structures.get(id as usize) else {
             return String::new();

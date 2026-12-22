@@ -115,6 +115,7 @@ pub struct BuildOpts {
     pub ratio: f32,
     pub min_tris: usize,
     pub min_target: usize,
+    pub overrides: Option<std::path::PathBuf>,
 }
 
 impl Default for BuildOpts {
@@ -126,6 +127,7 @@ impl Default for BuildOpts {
             ratio: 0.45,
             min_tris: 400,
             min_target: 80,
+            overrides: None,
         }
     }
 }
@@ -971,6 +973,7 @@ pub fn build(opts: &BuildOpts) -> Result<()> {
             hidden_default: s.hidden_default,
             note_id,
             triangle_count: s.triangle_count,
+            detail_level: 5,
         });
         node_structs.entry(primary).or_default().push(id);
     }
@@ -1004,6 +1007,7 @@ pub fn build(opts: &BuildOpts) -> Result<()> {
         structures,
         materials,
         notes,
+        detail_level_version: 0,
     };
 
     // body height: Z extent of system-tagged structures
@@ -1019,6 +1023,11 @@ pub fn build(opts: &BuildOpts) -> Result<()> {
         }
     }
     anatomy.body_height_m = ((bmax[2] - bmin[2]) * 100.0).round() / 100.0;
+    let overrides = opts.overrides.clone().or_else(|| {
+        let p = std::path::PathBuf::from("tools/detail_levels/overrides.toml");
+        p.exists().then_some(p)
+    });
+    crate::detail::assign_detail_levels(&mut anatomy, overrides.as_deref())?;
 
     // ---- geometry: decimate submeshes + write GLB ----------------------
     let geo_bytes = std::fs::read(raw.join("geometry.bin")).context("reading geometry.bin")?;

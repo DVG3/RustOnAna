@@ -1,7 +1,7 @@
 //! Top toolbar and the left study sidebar: search, system chips, filters,
 //! breadcrumb and the virtualized taxonomy tree.
 
-use super::{App, Tool, reset_scene};
+use super::{App, NavMode, Tool, reset_scene};
 use crate::theme::{self, tr};
 use crate::tree::{self, TreeRow};
 use anatomy_core::Lang;
@@ -110,8 +110,8 @@ impl App {
                     }
                     let settings_hint = tr(
                         lang,
-                        "Render settings (colors, anti-aliasing, contours, cavity darkening, contrast)",
-                        "Cài đặt hiển thị (màu, kháng răng cưa, viền nét, làm tối hốc, độ tương phản)",
+                        "Render settings (colors, performance, contours, cavity darkening, contrast)",
+                        "Cài đặt hiển thị (màu, hiệu năng, viền nét, làm tối hốc, độ tương phản)",
                     );
                     if compact {
                         if ui
@@ -204,6 +204,7 @@ impl App {
                             self.scene.show_all();
                             self.scene.select(None);
                         }
+                        self.reapply_levels_after_reset();
                     }
                     if !compact {
                         if let Some(data) = &self.data {
@@ -226,6 +227,48 @@ impl App {
     pub fn ui_sidebar(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
 
+        // ---- display mode: Tree ⇄ Levels -----------------------------------
+        let has_levels = self
+            .data
+            .as_ref()
+            .map(|d| d.anatomy().has_detail_levels())
+            .unwrap_or(false);
+        ui.horizontal(|ui| {
+            if ui
+                .selectable_label(
+                    self.nav_mode == NavMode::Tree,
+                    RichText::new(tr(lang, "Tree", "Cây phân loại")).size(12.0),
+                )
+                .clicked()
+                && self.nav_mode != NavMode::Tree
+            {
+                self.nav_mode = NavMode::Tree;
+                self.save_store();
+            }
+            let lvl_resp = ui
+                .add_enabled_ui(has_levels, |ui| {
+                    ui.selectable_label(
+                        self.nav_mode == NavMode::Levels,
+                        RichText::new(tr(lang, "Levels", "Mức độ chi tiết")).size(12.0),
+                    )
+                })
+                .inner;
+            let lvl_resp = if has_levels {
+                lvl_resp
+            } else {
+                lvl_resp.on_hover_text(tr(
+                    lang,
+                    "This pack has no detail-level data",
+                    "Gói này chưa có dữ liệu mức độ chi tiết",
+                ))
+            };
+            if lvl_resp.clicked() && self.nav_mode != NavMode::Levels {
+                self.nav_mode = NavMode::Levels;
+                self.save_store();
+            }
+        });
+        ui.add_space(2.0);
+
         // ---- search box ---------------------------------------------------
         ui.horizontal(|ui| {
             let has_text = !self.search_query.is_empty();
@@ -243,6 +286,16 @@ impl App {
                 self.search_dirty = true;
             }
         });
+
+        // ---- Levels mode: detail panel (search results stay available) ------
+        if self.nav_mode == NavMode::Levels {
+            if !self.search_query.trim().is_empty() {
+                self.ui_search_results(ui);
+            } else {
+                self.ui_levels_panel(ui);
+            }
+            return;
+        }
 
         // ---- system chips -------------------------------------------------
         let systems: Vec<(u16, String)> = match &self.data {
@@ -361,77 +414,7 @@ impl App {
 
         // ---- search results or tree ----------------------------------------
         if !self.search_query.trim().is_empty() {
-            self.refresh_search();
-            ui.label(
-                RichText::new(format!(
-                    "{} {}",
-                    self.search_results.len(),
-                    tr(lang, "results", "kết quả")
-                ))
-                .size(11.5)
-                .color(theme::TEXT_DIM),
-            );
-            let hits = self.search_results.clone();
-            let mut pick: Option<(u32, bool)> = None;
-            ScrollArea::vertical()
-                .id_salt("search_results")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    for hit in &hits {
-                        let Some(data) = self.data.as_ref() else {
-                            break;
-                        };
-                        let anatomy = data.anatomy();
-                        let Some(s) = anatomy.structures.get(hit.structure as usize) else {
-                            continue;
-                        };
-                        let name = anatomy.structure_name(hit.structure, lang);
-                        let sys: String = s
-                            .systems
-                            .iter()
-                            .filter_map(|&i| anatomy.systems.get(i as usize))
-                            .map(|x| x.name(lang))
-                            .collect::<Vec<_>>()
-                            .join(" · ");
-                        let selected = self.scene.selected == Some(hit.structure);
-                        let color = if selected {
-                            theme::ACCENT_SOFT
-                        } else if !self.scene.is_visible(hit.structure) {
-                            theme::TEXT_DIM
-                        } else {
-                            theme::TEXT
-                        };
-                        let prefix = if selected { "● " } else { "" };
-                        let resp = ui
-                            .add(
-                                egui::Label::new(
-                                    RichText::new(format!("{prefix}{name}")).size(13.0).color(color),
-                                )
-                                .sense(egui::Sense::click())
-                                .wrap(),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand);
-                        if resp.clicked() {
-                            pick = Some((hit.structure, false));
-                        }
-                        if resp.double_clicked() {
-                            pick = Some((hit.structure, true));
-                        }
-                        ui.label(
-                            RichText::new(&sys)
-                                .size(10.5)
-                                .color(theme::TEXT_DIM),
-                        );
-                        ui.add_space(2.0);
-                    }
-                });
-            if let Some((id, focus)) = pick {
-                self.select_structure(id, focus);
-                if focus {
-                    self.tool = Tool::Select;
-                }
-            }
+            self.ui_search_results(ui);
             return;
         }
 
@@ -652,6 +635,204 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    fn ui_search_results(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        self.refresh_search();
+        ui.label(
+            RichText::new(format!(
+                "{} {}",
+                self.search_results.len(),
+                tr(lang, "results", "kết quả")
+            ))
+            .size(11.5)
+            .color(theme::TEXT_DIM),
+        );
+        let hits = self.search_results.clone();
+        let mut pick: Option<(u32, bool)> = None;
+        ScrollArea::vertical()
+            .id_salt("search_results")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                for hit in &hits {
+                    let Some(data) = self.data.as_ref() else {
+                        break;
+                    };
+                    let anatomy = data.anatomy();
+                    let Some(s) = anatomy.structures.get(hit.structure as usize) else {
+                        continue;
+                    };
+                    let name = anatomy.structure_name(hit.structure, lang);
+                    let sys: String = s
+                        .systems
+                        .iter()
+                        .filter_map(|&i| anatomy.systems.get(i as usize))
+                        .map(|x| x.name(lang))
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    let selected = self.scene.selected == Some(hit.structure);
+                    let color = if selected {
+                        theme::ACCENT_SOFT
+                    } else if !self.scene.is_visible(hit.structure) {
+                        theme::TEXT_DIM
+                    } else {
+                        theme::TEXT
+                    };
+                    let prefix = if selected { "● " } else { "" };
+                    let resp = ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(format!("{prefix}{name}")).size(13.0).color(color),
+                            )
+                            .sense(egui::Sense::click())
+                            .wrap(),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    if resp.clicked() {
+                        pick = Some((hit.structure, false));
+                    }
+                    if resp.double_clicked() {
+                        pick = Some((hit.structure, true));
+                    }
+                    ui.label(RichText::new(&sys).size(10.5).color(theme::TEXT_DIM));
+                    ui.add_space(2.0);
+                }
+            });
+        if let Some((id, focus)) = pick {
+            self.select_structure(id, focus);
+            if focus {
+                self.tool = Tool::Select;
+            }
+            self.search_query.clear();
+        }
+    }
+
+    fn ui_levels_panel(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let rows: Vec<(usize, String, [usize; 5], usize)> = {
+            let Some(data) = self.data.as_ref() else {
+                return;
+            };
+            let anatomy = data.anatomy();
+            if !anatomy.has_detail_levels() {
+                ui.label(tr(
+                    lang,
+                    "This pack has no detail-level data. Use Tree mode.",
+                    "Gói này chưa có dữ liệu mức độ chi tiết. Hãy dùng chế độ Cây phân loại.",
+                ));
+                return;
+            }
+            anatomy
+                .systems
+                .iter()
+                .enumerate()
+                .map(|(si, sys)| {
+                    let mut added = [0usize; 5];
+                    let mut total = 0usize;
+                    for s in &anatomy.structures {
+                        if s.systems.contains(&(si as u16)) {
+                            let l = s.detail_level.clamp(1, 5) as usize;
+                            added[l - 1] += 1;
+                            total += 1;
+                        }
+                    }
+                    let mut cum = [0usize; 5];
+                    let mut acc = 0;
+                    for i in 0..5 {
+                        acc += added[i];
+                        cum[i] = acc;
+                    }
+                    (si, sys.name(lang).to_string(), cum, total)
+                })
+                .collect()
+        };
+
+        ui.label(
+            RichText::new(tr(lang, "Detail levels", "Mức độ chi tiết"))
+                .size(13.0)
+                .strong(),
+        );
+        ui.label(
+            RichText::new(tr(
+                lang,
+                "0 = hidden, 1 = overview, 5 = full. Shared with Tree mode and Knife/Fade/Isolate.",
+                "0 = ẩn hệ, 1 = khái quát, 5 = đầy đủ. Dùng chung với Cây phân loại và Dao mổ/Làm mờ/Cô lập.",
+            ))
+            .size(11.0)
+            .color(theme::TEXT_DIM),
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .small_button(tr(lang, "Off L0", "Tắt L0"))
+                .clicked()
+            {
+                self.set_all_system_levels(0);
+            }
+            if ui
+                .small_button(tr(lang, "Basic L1", "Cơ bản L1"))
+                .clicked()
+            {
+                self.set_all_system_levels(1);
+            }
+            if ui
+                .small_button(tr(lang, "Medium L3", "Trung bình L3"))
+                .clicked()
+            {
+                self.set_all_system_levels(3);
+            }
+            if ui
+                .small_button(tr(lang, "Full L5", "Đầy đủ L5"))
+                .clicked()
+            {
+                self.set_all_system_levels(5);
+            }
+        });
+        ui.separator();
+
+        let mut change: Option<(usize, u8)> = None;
+        ScrollArea::vertical()
+            .id_salt("levels_panel")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (si, name, cum, total) in &rows {
+                    let cur = self.system_level(*si);
+                    let cur_idx = cur.clamp(0, 5) as usize;
+                    let visible_count = if cur_idx == 0 { 0 } else { cum[cur_idx - 1] };
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [112.0, 18.0],
+                            egui::Label::new(
+                                RichText::new(name).size(11.5).color(theme::TEXT),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(format!("L{} · {}/{}", cur, visible_count, total));
+                        let text_w = 78.0;
+                        let slider_w = (ui.available_width() - text_w).max(70.0);
+                        let mut level = cur;
+                        let resp = ui.add_sized(
+                            [slider_w, 18.0],
+                            egui::Slider::new(&mut level, 0..=5)
+                                .show_value(false)
+                                .step_by(1.0),
+                        );
+                        if resp.changed() && level != cur {
+                            change = Some((*si, level));
+                        }
+                        ui.label(
+                            RichText::new(format!("L{} · {}/{}", cur, visible_count, total))
+                                .size(10.0)
+                                .color(theme::TEXT_DIM),
+                        );
+                    });
+                }
+            });
+        if let Some((si, lvl)) = change {
+            self.set_system_level(si, lvl);
         }
     }
 }

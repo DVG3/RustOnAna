@@ -10,7 +10,7 @@
 use anatomy_core::{Anatomy, SceneState};
 use anatomy_data::LoadedPack;
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use std::num::NonZeroU64;
 
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -143,6 +143,8 @@ pub struct Renderer {
 
     prims: Vec<PrimDraw>,
     struct_ranges: Vec<StructRange>,
+    /// Per-structure AABB in world space for CPU frustum culling.
+    struct_bounds: Vec<([f32; 3], [f32; 3])>,
 
     opaque_pipeline: wgpu::RenderPipeline,
     fade_pipeline: wgpu::RenderPipeline,
@@ -352,6 +354,30 @@ fn pastel_for_material(name: &str, structure_slug: &str, raw_linear: [f32; 3]) -
     }
 }
 
+/// Extract the six clip-space frustum planes from a view-projection matrix.
+/// Uses the DirectX clip convention (z in 0..=1) matching `OrbitCamera`.
+fn frustum_planes(m: Mat4) -> [Vec4; 6] {
+    let r0 = m.row(0);
+    let r1 = m.row(1);
+    let r2 = m.row(2);
+    let r3 = m.row(3);
+    [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2]
+}
+
+/// Test whether an axis-aligned box intersects the frustum.
+fn aabb_in_frustum(min: [f32; 3], max: [f32; 3], planes: &[Vec4; 6]) -> bool {
+    for p in planes {
+        // Pick the box corner furthest in the direction of the plane normal.
+        let vx = if p.x >= 0.0 { max[0] } else { min[0] };
+        let vy = if p.y >= 0.0 { max[1] } else { min[1] };
+        let vz = if p.z >= 0.0 { max[2] } else { min[2] };
+        if p.x * vx + p.y * vy + p.z * vz + p.w < 0.0 {
+            return false;
+        }
+    }
+    true
+}
+
 impl Renderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, pack: &LoadedPack) -> Self {
         let anatomy: &Anatomy = &pack.anatomy;
@@ -381,6 +407,11 @@ impl Renderer {
         let slot_size = align_up(std::mem::size_of::<DrawUniform>(), align);
         let mut slots_classic: Vec<DrawUniform> = Vec::new();
         let mut slots_pastel: Vec<DrawUniform> = Vec::new();
+        let struct_bounds: Vec<([f32; 3], [f32; 3])> = anatomy
+            .structures
+            .iter()
+            .map(|s| (s.bbox.min, s.bbox.max))
+            .collect();
         let mut prims: Vec<PrimDraw> = Vec::new();
         let mut struct_ranges: Vec<StructRange> = Vec::with_capacity(anatomy.structures.len());
         for (sid, sm) in pack.meshes.iter().enumerate() {
@@ -773,6 +804,7 @@ impl Renderer {
             index_buf,
             prims,
             struct_ranges,
+            struct_bounds,
             opaque_pipeline,
             fade_pipeline,
             opaque_pipeline_msaa,
@@ -1097,6 +1129,7 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
             pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
 
+            let planes = frustum_planes(view_proj);
             // Opaque pass
             pass.set_pipeline(if target.sample_count > 1 {
                 &self.opaque_pipeline_msaa
@@ -1107,6 +1140,11 @@ impl Renderer {
                 let Some(st) = scene.states.get(sid) else { continue };
                 if !st.visible || st.faded {
                     continue;
+                }
+                if let Some((min, max)) = self.struct_bounds.get(sid) {
+                    if !aabb_in_frustum(*min, *max, &planes) {
+                        continue;
+                    }
                 }
                 let r = &self.struct_ranges[sid];
                 for p in &self.prims[r.start as usize..r.end as usize] {
@@ -1124,6 +1162,11 @@ impl Renderer {
                 let Some(st) = scene.states.get(sid) else { continue };
                 if !st.visible || !st.faded {
                     continue;
+                }
+                if let Some((min, max)) = self.struct_bounds.get(sid) {
+                    if !aabb_in_frustum(*min, *max, &planes) {
+                        continue;
+                    }
                 }
                 let r = &self.struct_ranges[sid];
                 for p in &self.prims[r.start as usize..r.end as usize] {
@@ -1301,5 +1344,19 @@ mod tests {
             pastel_for_material("Some-Future-Material", "x", raw),
             pastelize(raw)
         ));
+    }
+
+    #[test]
+    fn frustum_culling_accepts_inside_and_rejects_outside_boxes() {
+        // Identity clip matrix: x,y in [-1,1], z in [0,1].
+        let planes = frustum_planes(Mat4::IDENTITY);
+        assert!(aabb_in_frustum([-0.5, -0.5, 0.1], [0.5, 0.5, 0.9], &planes));
+        assert!(aabb_in_frustum([0.8, -0.1, 0.1], [1.5, 0.1, 0.9], &planes));
+        // Completely to the right of the frustum.
+        assert!(!aabb_in_frustum([1.1, -0.1, 0.1], [2.0, 0.1, 0.9], &planes));
+        // Behind the near plane (z < 0).
+        assert!(!aabb_in_frustum([-0.2, -0.2, -1.0], [0.2, 0.2, -0.2], &planes));
+        // Beyond the far plane (z > 1).
+        assert!(!aabb_in_frustum([-0.2, -0.2, 1.2], [0.2, 0.2, 2.0], &planes));
     }
 }

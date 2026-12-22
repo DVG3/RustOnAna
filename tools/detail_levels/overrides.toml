@@ -1,0 +1,8 @@
+# Manual detail-level overrides applied after the automatic heuristic.
+# Patterns match either the structure slug or English name; `*` is a wildcard.
+#
+# [[overrides]]
+# match = "pituitary-gland"
+# level = 1
+
+overrides = []

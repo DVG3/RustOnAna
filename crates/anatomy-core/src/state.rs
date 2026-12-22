@@ -3,6 +3,7 @@
 use crate::model::Anatomy;
 
 pub const FADE_OPACITY: f32 = 0.30;
+const HISTORY_LIMIT: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StructureState {
@@ -26,11 +27,12 @@ impl StructureState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct KnifeCut {
-    id: u32,
-    prev: StructureState,
-    prev_selected: Option<u32>,
+#[derive(Debug, Clone)]
+struct SceneSnapshot {
+    states: Vec<StructureState>,
+    selected: Option<u32>,
+    isolate_backup: Option<Vec<StructureState>>,
+    isolate_target: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -40,9 +42,9 @@ pub struct SceneState {
     pub hovered: Option<u32>,
     isolate_backup: Option<Vec<StructureState>>,
     isolate_target: Option<u32>,
-    /// Knife-tool undo / redo history (structure cuts only).
-    knife_undo: Vec<KnifeCut>,
-    knife_redo: Vec<KnifeCut>,
+    /// Undo / redo history for study tools (knife, fade, isolate).
+    undo_stack: Vec<SceneSnapshot>,
+    redo_stack: Vec<SceneSnapshot>,
     /// Monotonic counter bumped on any change that affects rendering.
     pub revision: u64,
 }
@@ -59,9 +61,73 @@ impl SceneState {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    fn clear_knife_history(&mut self) {
-        self.knife_undo.clear();
-        self.knife_redo.clear();
+    fn snapshot(&self) -> SceneSnapshot {
+        SceneSnapshot {
+            states: self.states.clone(),
+            selected: self.selected,
+            isolate_backup: self.isolate_backup.clone(),
+            isolate_target: self.isolate_target,
+        }
+    }
+
+    fn restore(&mut self, snap: SceneSnapshot) {
+        self.states = snap.states;
+        self.selected = snap.selected;
+        self.isolate_backup = snap.isolate_backup;
+        self.isolate_target = snap.isolate_target;
+        self.hovered = None;
+    }
+
+    fn record_undo(&mut self) {
+        let snap = self.snapshot();
+        self.undo_stack.push(snap);
+        if self.undo_stack.len() > HISTORY_LIMIT {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
+    fn clear_history(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    /// Undo the last study-tool action (knife, fade, isolate).
+    pub fn undo(&mut self) -> bool {
+        let Some(snap) = self.undo_stack.pop() else {
+            return false;
+        };
+        let current = self.snapshot();
+        self.redo_stack.push(current);
+        if self.redo_stack.len() > HISTORY_LIMIT {
+            self.redo_stack.remove(0);
+        }
+        self.restore(snap);
+        self.touch();
+        true
+    }
+
+    /// Redo the last undone study-tool action.
+    pub fn redo(&mut self) -> bool {
+        let Some(snap) = self.redo_stack.pop() else {
+            return false;
+        };
+        let current = self.snapshot();
+        self.undo_stack.push(current);
+        if self.undo_stack.len() > HISTORY_LIMIT {
+            self.undo_stack.remove(0);
+        }
+        self.restore(snap);
+        self.touch();
+        true
     }
 
     pub fn reset(&mut self) {
@@ -71,14 +137,14 @@ impl SceneState {
         self.hovered = None;
         self.isolate_backup = None;
         self.isolate_target = None;
-        self.clear_knife_history();
+        self.clear_history();
         self.touch();
     }
 
     pub fn ensure_len(&mut self, n: usize) {
         if self.states.len() != n {
             self.states.resize(n, StructureState::default());
-            self.clear_knife_history();
+            self.clear_history();
             self.touch();
         }
     }
@@ -117,7 +183,7 @@ impl SceneState {
             if !s.visible {
                 s.faded = false;
             }
-            self.clear_knife_history();
+            self.clear_history();
             self.touch();
         }
     }
@@ -129,14 +195,14 @@ impl SceneState {
                 if !visible {
                     s.faded = false;
                 }
-                self.clear_knife_history();
+                self.clear_history();
                 self.touch();
             }
         }
     }
 
     /// Knife tool: hide a structure (only the clicked mesh itself).
-    /// Recorded in the knife undo/redo history.
+    /// Recorded in the undo/redo history.
     pub fn knife_hide(&mut self, id: u32) {
         let Some(&prev) = self.states.get(id as usize) else {
             return;
@@ -144,13 +210,7 @@ impl SceneState {
         if !prev.visible {
             return;
         }
-        let prev_selected = self.selected;
-        self.knife_undo.push(KnifeCut {
-            id,
-            prev,
-            prev_selected,
-        });
-        self.knife_redo.clear();
+        self.record_undo();
         if let Some(s) = self.states.get_mut(id as usize) {
             s.visible = false;
             s.faded = false;
@@ -161,57 +221,12 @@ impl SceneState {
         self.touch();
     }
 
-    pub fn can_undo_knife(&self) -> bool {
-        !self.knife_undo.is_empty()
-    }
-
-    pub fn can_redo_knife(&self) -> bool {
-        !self.knife_redo.is_empty()
-    }
-
-    /// Undo the last knife cut: restore that structure's previous state.
-    pub fn undo_knife(&mut self) -> bool {
-        let Some(cut) = self.knife_undo.pop() else {
-            return false;
-        };
-        if let Some(s) = self.states.get_mut(cut.id as usize) {
-            *s = cut.prev;
-        }
-        if cut.prev_selected == Some(cut.id) && self.selected.is_none() {
-            self.selected = Some(cut.id);
-        }
-        self.knife_redo.push(cut);
-        self.touch();
-        true
-    }
-
-    /// Redo the last undone knife cut.
-    pub fn redo_knife(&mut self) -> bool {
-        let Some(mut cut) = self.knife_redo.pop() else {
-            return false;
-        };
-        let Some(&current) = self.states.get(cut.id as usize) else {
-            return false;
-        };
-        if !current.visible {
-            return false;
-        }
-        cut.prev = current;
-        cut.prev_selected = self.selected;
-        if let Some(s) = self.states.get_mut(cut.id as usize) {
-            s.visible = false;
-            s.faded = false;
-        }
-        if self.selected == Some(cut.id) {
-            self.selected = None;
-        }
-        self.knife_undo.push(cut);
-        self.touch();
-        true
-    }
-
     /// Fade tool: toggle 30% fade on a structure. Un-hides it if hidden.
     pub fn toggle_fade(&mut self, id: u32) {
+        if id as usize >= self.states.len() {
+            return;
+        }
+        self.record_undo();
         if let Some(s) = self.states.get_mut(id as usize) {
             if !s.visible {
                 s.visible = true;
@@ -219,9 +234,8 @@ impl SceneState {
             } else {
                 s.faded = !s.faded;
             }
-            self.clear_knife_history();
-            self.touch();
         }
+        self.touch();
     }
 
     pub fn is_isolating(&self) -> Option<u32> {
@@ -229,16 +243,19 @@ impl SceneState {
     }
 
     /// Isolate tool: show only `id`. Calling again on the isolated structure
-    /// (or `clear_isolate`) restores the previous visibility snapshot.
+    /// restores the previous visibility snapshot. Recorded in undo history.
     pub fn toggle_isolate(&mut self, id: u32) {
         if self.isolate_target == Some(id) {
-            self.clear_isolate();
+            self.exit_isolate();
             return;
         }
+        if id as usize >= self.states.len() {
+            return;
+        }
+        self.record_undo();
         if self.isolate_backup.is_none() {
             self.isolate_backup = Some(self.states.clone());
         }
-        self.clear_knife_history();
         for (i, s) in self.states.iter_mut().enumerate() {
             if i as u32 == id {
                 *s = StructureState::default();
@@ -252,36 +269,108 @@ impl SceneState {
         self.touch();
     }
 
-    pub fn clear_isolate(&mut self) {
+    fn clear_isolate_raw(&mut self) {
         if let Some(backup) = self.isolate_backup.take() {
             if backup.len() == self.states.len() {
                 self.states = backup;
             }
             self.isolate_target = None;
-            self.clear_knife_history();
+            self.hovered = None;
+            self.touch();
+        } else if self.isolate_target.is_some() {
+            self.isolate_target = None;
             self.touch();
         }
     }
 
+    /// Exit isolate mode and restore the previous scene (undoable).
+    pub fn exit_isolate(&mut self) {
+        if self.isolate_backup.is_none() && self.isolate_target.is_none() {
+            return;
+        }
+        self.record_undo();
+        self.clear_isolate_raw();
+    }
+
+    /// Apply a batch of visibility changes (used by detail-level changes).
+    /// This is a bulk view update, not a study-tool action: it is not pushed to
+    /// the undo stack, and clears stale undo/redo entries.
+    pub fn apply_visibility_batch(&mut self, changes: &[(u32, bool)]) {
+        let mut changed = false;
+        let isolating = self.isolate_target;
+        for &(id, want) in changes {
+            if let Some(backup) = self.isolate_backup.as_mut() {
+                if let Some(bs) = backup.get_mut(id as usize) {
+                    if bs.visible != want {
+                        bs.visible = want;
+                        if !want {
+                            bs.faded = false;
+                        }
+                        changed = true;
+                    }
+                }
+            }
+            if let Some(target) = isolating {
+                // Isolated structure is always shown; other structures stay hidden.
+                if id == target {
+                    if let Some(s) = self.states.get_mut(id as usize) {
+                        if !s.visible {
+                            s.visible = true;
+                            s.faded = false;
+                            changed = true;
+                        }
+                    }
+                }
+            } else if let Some(s) = self.states.get_mut(id as usize) {
+                if s.visible != want {
+                    s.visible = want;
+                    if !want {
+                        s.faded = false;
+                    }
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            if let Some(sel) = self.selected {
+                if !self.is_visible(sel) {
+                    self.selected = None;
+                }
+            }
+            if let Some(h) = self.hovered {
+                if !self.is_visible(h) {
+                    self.hovered = None;
+                }
+            }
+            self.clear_history();
+            self.touch();
+        }
+    }
+
+    /// Backwards-compatible alias for exiting isolate mode.
+    pub fn clear_isolate(&mut self) {
+        self.exit_isolate();
+    }
+
     /// Show every structure and clear fade / isolate.
     pub fn show_all(&mut self) {
-        self.clear_isolate();
+        self.clear_isolate_raw();
         for s in &mut self.states {
             s.visible = true;
             s.faded = false;
         }
-        self.clear_knife_history();
+        self.clear_history();
         self.touch();
     }
 
     pub fn hide_all(&mut self) {
-        self.clear_isolate();
+        self.clear_isolate_raw();
         for s in &mut self.states {
             s.visible = false;
             s.faded = false;
         }
         self.hovered = None;
-        self.clear_knife_history();
+        self.clear_history();
         self.touch();
     }
 
@@ -308,7 +397,7 @@ impl SceneState {
                     self.selected = None;
                 }
             }
-            self.clear_knife_history();
+            self.clear_history();
             self.touch();
         }
     }
@@ -327,36 +416,36 @@ mod tests {
         assert!(!scene.is_visible(2));
         assert!(scene.is_visible(0));
 
-        assert!(scene.undo_knife());
+        assert!(scene.undo());
         assert!(scene.is_visible(2));
         assert!(!scene.is_visible(1));
-        assert!(scene.undo_knife());
+        assert!(scene.undo());
         assert!(scene.is_visible(1));
-        assert!(!scene.undo_knife());
-        assert!(!scene.can_undo_knife());
+        assert!(!scene.undo());
+        assert!(!scene.can_undo());
 
-        assert!(scene.redo_knife());
+        assert!(scene.redo());
         assert!(!scene.is_visible(1));
         assert!(scene.is_visible(2));
-        assert!(scene.redo_knife());
+        assert!(scene.redo());
         assert!(!scene.is_visible(2));
-        assert!(!scene.redo_knife());
+        assert!(!scene.redo());
     }
 
     #[test]
     fn knife_new_cut_clears_redo_and_skips_hidden() {
         let mut scene = SceneState::new(3);
         scene.knife_hide(0);
-        assert!(scene.undo_knife());
-        assert!(scene.can_redo_knife());
+        assert!(scene.undo());
+        assert!(scene.can_redo());
         scene.knife_hide(1);
-        assert!(!scene.can_redo_knife());
-        assert!(!scene.redo_knife());
+        assert!(!scene.can_redo());
+        assert!(!scene.redo());
 
         let rev = scene.revision;
         scene.knife_hide(1); // already hidden -> no-op
         assert_eq!(scene.revision, rev);
-        assert_eq!(scene.knife_undo.len(), 1);
+        assert_eq!(scene.undo_stack.len(), 1);
     }
 
     #[test]
@@ -366,21 +455,105 @@ mod tests {
         scene.select(Some(0));
         scene.knife_hide(0);
         assert_eq!(scene.selected, None);
-        assert!(scene.undo_knife());
+        assert!(scene.undo());
         assert_eq!(scene.selected, Some(0));
         assert!(scene.state(0).visible);
         assert!(scene.state(0).faded);
     }
 
     #[test]
-    fn scene_resets_clear_knife_history() {
+    fn fade_undo_redo() {
+        let mut scene = SceneState::new(2);
+        scene.toggle_fade(0);
+        assert!(scene.state(0).faded);
+        assert!(scene.undo());
+        assert!(!scene.state(0).faded);
+        assert!(scene.redo());
+        assert!(scene.state(0).faded);
+        scene.toggle_fade(0);
+        assert!(!scene.state(0).faded);
+    }
+
+    #[test]
+    fn isolate_undo_redo_and_exit() {
+        let mut scene = SceneState::new(3);
+        scene.toggle_isolate(1);
+        assert_eq!(scene.is_isolating(), Some(1));
+        assert!(scene.is_visible(1));
+        assert!(!scene.is_visible(0));
+        assert!(!scene.is_visible(2));
+
+        // Undo isolate -> all visible again.
+        assert!(scene.undo());
+        assert_eq!(scene.is_isolating(), None);
+        assert!(scene.is_visible(0) && scene.is_visible(1) && scene.is_visible(2));
+
+        // Redo isolate -> isolated again.
+        assert!(scene.redo());
+        assert_eq!(scene.is_isolating(), Some(1));
+        assert!(!scene.is_visible(0));
+
+        // Esc-style exit is also undoable.
+        scene.exit_isolate();
+        assert_eq!(scene.is_isolating(), None);
+        assert!(scene.is_visible(0));
+        assert!(scene.undo());
+        assert_eq!(scene.is_isolating(), Some(1));
+    }
+
+    #[test]
+    fn mixed_tool_history_undoes_in_order() {
+        let mut scene = SceneState::new(3);
+        scene.knife_hide(0);
+        scene.toggle_fade(1);
+        scene.toggle_isolate(2);
+        assert_eq!(scene.is_isolating(), Some(2));
+
+        assert!(scene.undo()); // undo isolate
+        assert_eq!(scene.is_isolating(), None);
+        assert!(scene.state(1).faded);
+        assert!(!scene.is_visible(0));
+
+        assert!(scene.undo()); // undo fade
+        assert!(!scene.state(1).faded);
+        assert!(!scene.is_visible(0));
+
+        assert!(scene.undo()); // undo knife
+        assert!(scene.is_visible(0));
+        assert!(!scene.undo());
+    }
+
+    #[test]
+    fn scene_resets_clear_history() {
         let mut scene = SceneState::new(2);
         scene.knife_hide(0);
         scene.show_all();
-        assert!(!scene.can_undo_knife());
-        assert!(!scene.can_redo_knife());
+        assert!(!scene.can_undo());
+        assert!(!scene.can_redo());
         scene.knife_hide(1);
         scene.reset();
-        assert!(!scene.can_undo_knife());
+        assert!(!scene.can_undo());
+    }
+
+    #[test]
+    fn visibility_batch_shared_state_and_isolate_override() {
+        let mut scene = SceneState::new(3);
+        scene.select(Some(0));
+        scene.apply_visibility_batch(&[(0, false), (1, true), (2, false)]);
+        assert!(!scene.is_visible(0));
+        assert!(scene.is_visible(1));
+        assert!(!scene.is_visible(2));
+        assert_eq!(scene.selected, None, "hidden selection must be cleared");
+        assert!(!scene.can_undo(), "detail level changes are not undoable");
+
+        // Isolating target 2 keeps it visible even if the level batch hides it,
+        // and updates the backup so exit_isolate follows the level.
+        scene.apply_visibility_batch(&[(0, true), (1, true), (2, true)]);
+        scene.toggle_isolate(2);
+        scene.apply_visibility_batch(&[(2, false)]);
+        assert!(scene.is_visible(2), "isolate overrides detail visibility");
+        scene.exit_isolate();
+        assert!(!scene.is_visible(2), "backup reflects level change");
+        assert!(scene.is_visible(0) && scene.is_visible(1));
     }
 }

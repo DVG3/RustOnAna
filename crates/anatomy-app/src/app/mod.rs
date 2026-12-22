@@ -65,8 +65,16 @@ impl Tool {
                 "Click a structure to hide it (only that structure). Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo",
                 "Nhấp vào cấu trúc để ẩn nó (chỉ cấu trúc đó). Ctrl+Z hoàn tác, Ctrl+Y / Ctrl+Shift+Z làm lại",
             ),
-            Tool::Fade => tr(lang, "Click a structure to toggle 30% fade", "Nhấp vào cấu trúc để bật/tắt làm mờ 30%"),
-            Tool::Isolate => tr(lang, "Click a structure to show only it; click again to restore", "Nhấp vào cấu trúc để cô lập; nhấp lại để khôi phục"),
+            Tool::Fade => tr(
+                lang,
+                "Click a structure to toggle 30% fade. Ctrl+Z undo, Ctrl+Y redo",
+                "Nhấp vào cấu trúc để bật/tắt làm mờ 30%. Ctrl+Z hoàn tác, Ctrl+Y làm lại",
+            ),
+            Tool::Isolate => tr(
+                lang,
+                "Click a structure to show only it; click again or press Esc to exit isolate. Ctrl+Z undo, Ctrl+Y redo",
+                "Nhấp vào cấu trúc để cô lập; nhấp lại hoặc nhấn Esc để thoát cô lập. Ctrl+Z hoàn tác, Ctrl+Y làm lại",
+            ),
             Tool::Landmark => tr(lang, "Click a surface to drop a landmark pin", "Nhấp lên bề mặt để ghim điểm mốc"),
         }
     }
@@ -171,6 +179,17 @@ pub fn reset_scene(anatomy: &Anatomy, scene: &mut SceneState) {
     hide_reference_nodes(anatomy, scene);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NavMode {
+    Tree,
+    Levels,
+}
+
+/// Stable store key for a system (independent of display order).
+pub fn system_level_key(sys: &anatomy_core::SystemInfo) -> String {
+    format!("sys:{}", sys.number)
+}
+
 pub struct App {
     pub lang: Lang,
 
@@ -188,6 +207,7 @@ pub struct App {
     pub tool: Tool,
 
     // ---- sidebar state -------------------------------------------------
+    pub nav_mode: NavMode,
     pub tree_expanded: HashSet<u32>,
     /// 0 = full hierarchy, N = flatten deeper nodes under folders at depth N.
     pub depth_limit: usize,
@@ -221,6 +241,8 @@ pub struct App {
     // ---- viewport interaction caches ----------------------------------
     pub last_hover_pick: Option<((f32, f32), Instant)>,
     pub last_hover_pos: Option<(f32, f32)>,
+    /// True while the last frame was rendered in low-cost moving mode.
+    pub fast_render_active: bool,
 }
 
 impl App {
@@ -256,6 +278,11 @@ impl App {
             .unwrap_or_default();
         let spec_checked: HashSet<String> = exam_cfg.spec_checked.iter().cloned().collect();
         let preset_base = preset_idx.map(|i| store.presets[i].config.clone());
+        let nav_mode = if store.settings.nav_mode == "levels" {
+            NavMode::Levels
+        } else {
+            NavMode::Tree
+        };
 
         Self {
             lang,
@@ -268,6 +295,7 @@ impl App {
             cam: OrbitCamera::new(Vec3::new(0.0, 0.0, 0.9), 3.0),
             scene: SceneState::new(0),
             tool: Tool::Select,
+            nav_mode,
             tree_expanded: HashSet::new(),
             depth_limit: 0,
             search_query: String::new(),
@@ -292,6 +320,7 @@ impl App {
             study_restore: None,
             last_hover_pick: None,
             last_hover_pos: None,
+            fast_render_active: false,
         }
     }
 
@@ -311,7 +340,190 @@ impl App {
     pub fn save_store(&mut self) {
         let lang = if self.lang == Lang::Vi { "vi" } else { "en" };
         self.store.settings.lang = lang.to_owned();
+        self.store.settings.nav_mode = match self.nav_mode {
+            NavMode::Tree => "tree",
+            NavMode::Levels => "levels",
+        }
+        .to_owned();
         self.store.save(&self.store_path);
+    }
+
+    pub fn system_level(&self, si: usize) -> u8 {
+        let Some(data) = self.data.as_ref() else {
+            return 5;
+        };
+        let Some(sys) = data.anatomy().systems.get(si) else {
+            return 5;
+        };
+        self.store
+            .settings
+            .system_levels
+            .get(&system_level_key(sys))
+            .copied()
+            .unwrap_or(5)
+            .clamp(0, 5)
+    }
+
+    fn compute_level_changes(&self, si: usize, level: u8) -> Option<(String, Vec<(u32, bool)>)> {
+        let data = self.data.as_ref()?;
+        let anatomy = data.anatomy();
+        if !anatomy.has_detail_levels() {
+            return None;
+        }
+        let sys = anatomy.systems.get(si)?;
+        let key = system_level_key(sys);
+        let mut levels: Vec<u8> = (0..anatomy.systems.len())
+            .map(|i| {
+                if i == si {
+                    level.clamp(0, 5)
+                } else {
+                    self.system_level(i)
+                }
+            })
+            .collect();
+        if levels.len() != anatomy.systems.len() {
+            levels.resize(anatomy.systems.len(), 5);
+        }
+        let mut changes = Vec::new();
+        for (idx, s) in anatomy.structures.iter().enumerate() {
+            if !s.systems.contains(&(si as u16)) {
+                continue;
+            }
+            let max_level = s
+                .systems
+                .iter()
+                .filter_map(|&x| levels.get(x as usize).copied())
+                .max()
+                .unwrap_or(5);
+            changes.push((idx as u32, s.detail_level <= max_level));
+        }
+        Some((key, changes))
+    }
+
+    pub fn set_system_level(&mut self, si: usize, level: u8) {
+        let level = level.clamp(0, 5);
+        let Some((key, changes)) = self.compute_level_changes(si, level) else {
+            return;
+        };
+        self.store.settings.system_levels.insert(key, level);
+        self.scene.apply_visibility_batch(&changes);
+        self.save_store();
+    }
+
+    pub fn set_all_system_levels(&mut self, level: u8) {
+        let level = level.clamp(0, 5);
+        let Some(data) = self.data.as_ref() else {
+            return;
+        };
+        let anatomy = data.anatomy();
+        if !anatomy.has_detail_levels() {
+            return;
+        }
+        let keys: Vec<String> = anatomy.systems.iter().map(system_level_key).collect();
+        let mut changes = Vec::new();
+        for (idx, s) in anatomy.structures.iter().enumerate() {
+            if s.systems.is_empty() {
+                continue;
+            }
+            changes.push((idx as u32, s.detail_level <= level));
+        }
+        for key in keys {
+            self.store.settings.system_levels.insert(key, level);
+        }
+        self.scene.apply_visibility_batch(&changes);
+        self.save_store();
+    }
+
+    /// Apply stored per-system levels on startup/load for systems that were
+    /// explicitly configured by the user (does not override default-hidden
+    /// systems the user never touched).
+    fn apply_saved_levels_on_load(&mut self) {
+        let Some(data) = self.data.as_ref() else {
+            return;
+        };
+        let anatomy = data.anatomy();
+        if !anatomy.has_detail_levels() {
+            if self.nav_mode == NavMode::Levels {
+                self.nav_mode = NavMode::Tree;
+                self.store.settings.nav_mode = "tree".into();
+            }
+            return;
+        }
+        if self.store.settings.system_levels.is_empty() {
+            return;
+        }
+        // If Levels mode was saved but the pack has no levels, handled above.
+        let levels: Vec<u8> = anatomy
+            .systems
+            .iter()
+            .enumerate()
+            .map(|(i, sys)| {
+                self.store
+                    .settings
+                    .system_levels
+                    .get(&system_level_key(sys))
+                    .copied()
+                    .unwrap_or(self.system_level(i))
+                    .clamp(0, 5)
+            })
+            .collect();
+        let saved_keys: std::collections::HashSet<&str> = self
+            .store
+            .settings
+            .system_levels
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut changes = Vec::new();
+        for (idx, s) in anatomy.structures.iter().enumerate() {
+            let touches_saved = s.systems.iter().any(|&si| {
+                anatomy
+                    .systems
+                    .get(si as usize)
+                    .map(|sys| saved_keys.contains(system_level_key(sys).as_str()))
+                    .unwrap_or(false)
+            });
+            if !touches_saved {
+                continue;
+            }
+            let max_level = s
+                .systems
+                .iter()
+                .filter_map(|&si| levels.get(si as usize).copied())
+                .max()
+                .unwrap_or(5);
+            changes.push((idx as u32, s.detail_level <= max_level));
+        }
+        self.scene.apply_visibility_batch(&changes);
+    }
+
+    /// Re-apply the current detail-level visibility for every system structure
+    /// (used after Reset view while not in an exam).
+    pub fn reapply_levels_after_reset(&mut self) {
+        let Some(data) = self.data.as_ref() else {
+            return;
+        };
+        let anatomy = data.anatomy();
+        if !anatomy.has_detail_levels() {
+            return;
+        }
+        let levels: Vec<u8> = (0..anatomy.systems.len())
+            .map(|i| self.system_level(i))
+            .collect();
+        let mut changes = Vec::new();
+        for (idx, s) in anatomy.structures.iter().enumerate() {
+            if s.systems.is_empty() {
+                continue;
+            }
+            let max_level = s
+                .systems
+                .iter()
+                .filter_map(|&si| levels.get(si as usize).copied())
+                .max()
+                .unwrap_or(5);
+            changes.push((idx as u32, s.detail_level <= max_level));
+        }
+        self.scene.apply_visibility_batch(&changes);
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
@@ -338,6 +550,26 @@ impl App {
     }
 
     pub fn select_structure(&mut self, id: u32, focus: bool) {
+        // If the structure is below the active detail level, raise its system
+        // level(s) so it becomes visible (and consistent in both modes).
+        let mut raise: Vec<(usize, u8)> = Vec::new();
+        if let Some(data) = self.data.as_ref() {
+            let anatomy = data.anatomy();
+            if anatomy.has_detail_levels() {
+                if let Some(s) = anatomy.structures.get(id as usize) {
+                    let need = s.detail_level;
+                    for &si in &s.systems {
+                        let si = si as usize;
+                        if self.system_level(si) < need && !raise.iter().any(|&(x, _)| x == si) {
+                            raise.push((si, need));
+                        }
+                    }
+                }
+            }
+        }
+        for (si, lvl) in raise {
+            self.set_system_level(si, lvl);
+        }
         self.scene.set_visible(id, true);
         self.scene.select(Some(id));
         if focus {
@@ -383,6 +615,7 @@ impl App {
             self.preset_base = None;
         }
         self.data = Some(loaded);
+        self.apply_saved_levels_on_load();
     }
 
     // =====================================================================
@@ -799,9 +1032,9 @@ impl App {
             };
             if allowed {
                 if undo {
-                    self.scene.undo_knife();
+                    self.scene.undo();
                 } else {
-                    self.scene.redo_knife();
+                    self.scene.redo();
                 }
             }
             return;
@@ -834,7 +1067,11 @@ impl App {
             self.set_tool(Tool::Landmark);
         }
         if keys.5 {
-            self.scene.select(None);
+            if self.scene.is_isolating().is_some() {
+                self.scene.exit_isolate();
+            } else {
+                self.scene.select(None);
+            }
         }
         if keys.6 {
             if let Some(exam) = self.exam.as_ref() {
@@ -1154,11 +1391,11 @@ mod tests {
         let mut scene = SceneState::new(2);
         scene.knife_hide(0);
         scene.knife_hide(1);
-        assert!(scene.can_undo_knife());
+        assert!(scene.can_undo());
         reset_scene(&anatomy, &mut scene);
         assert!(scene.is_visible(0), "anatomy structure must be visible after reset");
         assert!(!scene.is_visible(1), "reference structure must stay hidden");
-        assert!(!scene.can_undo_knife());
+        assert!(!scene.can_undo());
         assert!(scene.selected.is_none());
     }
 

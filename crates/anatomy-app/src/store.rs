@@ -136,6 +136,21 @@ pub struct Settings {
     /// Off-screen geometry pass sample count: 1 (off) or 4 (4x MSAA).
     #[serde(default = "default_msaa")]
     pub msaa: u32,
+    /// Drop MSAA/contours/cavity and render at 1x while the camera moves.
+    #[serde(default = "default_true")]
+    pub fast_moving: bool,
+    /// Base offscreen render scale multiplier (1.0 ..= 1.5).
+    #[serde(default = "default_render_scale")]
+    pub render_scale: f32,
+    /// Touchpad controls: two-finger swipe orbits, pinch zoom.
+    #[serde(default)]
+    pub touchpad: bool,
+    /// Sidebar display mode: "tree" (default) or "levels".
+    #[serde(default = "default_nav_mode")]
+    pub nav_mode: String,
+    /// Per-system active detail level (0 = hidden..=5) keyed by stable system key (`sys:<number>`).
+    #[serde(default)]
+    pub system_levels: std::collections::BTreeMap<String, u8>,
 }
 
 fn default_lang() -> String {
@@ -150,6 +165,12 @@ fn default_one() -> f32 {
 fn default_msaa() -> u32 {
     4
 }
+fn default_render_scale() -> f32 {
+    1.5
+}
+fn default_nav_mode() -> String {
+    "tree".into()
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -160,6 +181,11 @@ impl Default for Settings {
             contrast: 1.0,
             pastel: true,
             msaa: default_msaa(),
+            fast_moving: true,
+            render_scale: default_render_scale(),
+            touchpad: false,
+            nav_mode: default_nav_mode(),
+            system_levels: std::collections::BTreeMap::new(),
         }
     }
 }

@@ -350,6 +350,88 @@ impl App {
                     );
                     ui.add_space(10.0);
 
+                    let mut render_scale = self.store.settings.render_scale;
+                    ui.label(
+                        RichText::new(tr(lang, "Render resolution", "Độ phân giải render"))
+                            .size(13.0)
+                            .strong(),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut render_scale, 1.0, "1.0×");
+                        ui.selectable_value(&mut render_scale, 1.25, "1.25×");
+                        ui.selectable_value(&mut render_scale, 1.5, "1.5×");
+                    });
+                    if (render_scale - self.store.settings.render_scale).abs() > 1e-4 {
+                        self.store.settings.render_scale = render_scale;
+                        changed = true;
+                    }
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Lower values are faster and softer; 1.5× is the sharpest.",
+                            "Giá trị thấp chạy nhanh và mềm hơn; 1.5× sắc nét nhất.",
+                        ))
+                        .size(11.5)
+                        .color(theme::TEXT_DIM),
+                    );
+                    ui.add_space(10.0);
+
+                    let mut fast_moving = self.store.settings.fast_moving;
+                    if ui
+                        .checkbox(
+                            &mut fast_moving,
+                            RichText::new(tr(
+                                lang,
+                                "Fast while moving",
+                                "Tăng tốc khi xoay/zoom",
+                            ))
+                            .size(13.0)
+                            .strong(),
+                        )
+                        .changed()
+                    {
+                        self.store.settings.fast_moving = fast_moving;
+                        changed = true;
+                    }
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Temporarily disables MSAA/contours/cavity and renders at 1× during camera motion, then restores full quality when idle.",
+                            "Tạm tắt MSAA/viền/hốc và render ở 1× khi xoay/zoom, rồi trả lại chất lượng đầy đủ khi dừng.",
+                        ))
+                        .size(11.5)
+                        .color(theme::TEXT_DIM),
+                    );
+                    ui.add_space(10.0);
+
+                    let mut touchpad = self.store.settings.touchpad;
+                    if ui
+                        .checkbox(
+                            &mut touchpad,
+                            RichText::new(tr(
+                                lang,
+                                "Touchpad controls",
+                                "Điều khiển bằng touchpad",
+                            ))
+                            .size(13.0)
+                            .strong(),
+                        )
+                        .changed()
+                    {
+                        self.store.settings.touchpad = touchpad;
+                        changed = true;
+                    }
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Two-finger swipe orbits, two-finger pinch zooms (Shift+swipe pans). Mouse wheel keeps zooming when off.",
+                            "Lướt 2 ngón để xoay, chụm 2 ngón để zoom (Shift+lướt để pan). Khi tắt, con lăn chuột vẫn zoom.",
+                        ))
+                        .size(11.5)
+                        .color(theme::TEXT_DIM),
+                    );
+                    ui.add_space(10.0);
+
                     let mut contours_pct = (self.store.settings.contours * 100.0).round();
                     ui.label(
                         RichText::new(format!(
@@ -457,6 +539,9 @@ impl App {
                     self.store.settings.contrast = 1.0;
                     self.store.settings.pastel = true;
                     self.store.settings.msaa = 4;
+                    self.store.settings.fast_moving = true;
+                    self.store.settings.render_scale = 1.5;
+                    self.store.settings.touchpad = false;
                     changed = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

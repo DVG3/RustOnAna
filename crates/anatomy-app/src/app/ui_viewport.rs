@@ -160,17 +160,11 @@ impl App {
             return;
         }
         let (rect, resp) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
-        // Fixed 1.5× logical-point resolution: sharper than 1× on high-DPI
-        // screens while staying ~44% cheaper than native physical pixels.
-        const RENDER_SCALE: f32 = 1.5;
-        let target_w = (rect.width() * RENDER_SCALE).round().max(1.0) as u32;
-        let target_h = (rect.height() * RENDER_SCALE).round().max(1.0) as u32;
-        let scale_x = target_w as f32 / rect.width().max(1.0);
-        let scale_y = target_h as f32 / rect.height().max(1.0);
 
         // ---- camera input -------------------------------------------------
         let mods = ui.input(|i| i.modifiers);
         let delta = resp.drag_delta();
+        let mut camera_interacting = resp.dragged();
         if delta != Vec2::ZERO {
             let orbit_drag = resp.dragged_by(egui::PointerButton::Middle)
                 || resp.dragged_by(egui::PointerButton::Secondary)
@@ -181,36 +175,87 @@ impl App {
                 self.cam.pan(delta.x, delta.y, rect.height());
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 self.last_hover_pick = None;
+                camera_interacting = true;
             } else if orbit_drag {
                 self.cam.orbit(delta.x, delta.y);
                 ui.ctx().set_cursor_icon(egui::CursorIcon::AllScroll);
                 self.last_hover_pick = None;
+                camera_interacting = true;
             }
         }
         if resp.hovered() {
-            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
-            if scroll.abs() > 0.0 {
-                self.cam.zoom(scroll * 0.0065);
+            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
+            if self.store.settings.touchpad {
+                // Touchpad mode: two-finger swipe orbits, Shift+swipe pans,
+                // and two-finger pinch (or Ctrl+wheel pinch) zooms.
+                if scroll != Vec2::ZERO {
+                    if mods.shift {
+                        self.cam.pan(scroll.x, scroll.y, rect.height());
+                    } else {
+                        let sensitivity = 0.55;
+                        self.cam
+                            .orbit(scroll.x * sensitivity, scroll.y * sensitivity);
+                    }
+                    self.last_hover_pick = None;
+                    camera_interacting = true;
+                }
+            } else if scroll.y.abs() > 0.0 {
+                // Mouse mode: wheel scroll zooms as before.
+                self.cam.zoom(scroll.y * 0.0065);
                 self.last_hover_pick = None;
+                camera_interacting = true;
             }
             if (zoom - 1.0).abs() > 1e-4 {
                 self.cam.distance_goal = (self.cam.distance_goal / zoom).clamp(0.10, 6.5);
                 self.last_hover_pick = None;
+                camera_interacting = true;
             }
         }
 
-        // ---- target texture: resize + register / refresh with egui --------
+        // ---- adaptive quality: fast while the camera moves ------------------
+        let fast_mode = self.store.settings.fast_moving
+            && (camera_interacting || self.cam.is_moving());
+        let base_scale = self.store.settings.render_scale.clamp(1.0, 1.5);
+        let render_scale = if fast_mode {
+            base_scale.min(1.0)
+        } else {
+            base_scale
+        };
+        let target_w = (rect.width() * render_scale).round().max(1.0) as u32;
+        let target_h = (rect.height() * render_scale).round().max(1.0) as u32;
+        let scale_x = target_w as f32 / rect.width().max(1.0);
+        let scale_y = target_h as f32 / rect.height().max(1.0);
         let render_settings = anatomy_render::RenderSettings {
-            contours: self.store.settings.contours,
-            cavity: self.store.settings.cavity,
+            contours: if fast_mode {
+                0.0
+            } else {
+                self.store.settings.contours
+            },
+            cavity: if fast_mode {
+                0.0
+            } else {
+                self.store.settings.cavity
+            },
             contrast: self.store.settings.contrast,
             pastel: self.store.settings.pastel,
         };
+        let msaa = if fast_mode {
+            1
+        } else {
+            self.store.settings.msaa
+        };
+        // Make sure the full-quality frame is painted after movement stops.
+        if self.fast_render_active && !fast_mode {
+            ui.ctx().request_repaint();
+        }
+        self.fast_render_active = fast_mode;
+
+        // ---- target texture: resize + register / refresh with egui --------
         let target_changed = {
             let Some(renderer) = self.renderer.as_mut() else {
                 return;
             };
-            renderer.resize(target_w, target_h, self.store.settings.msaa)
+            renderer.resize(target_w, target_h, msaa)
         };
         if target_changed || self.tex_id.is_none() || self.tex_size != (target_w, target_h) {
             if let Some(rs) = frame.wgpu_render_state() {
@@ -464,11 +509,19 @@ impl App {
         );
 
         // ---- controls hint (bottom-left) ------------------------------------
-        let hint = tr(
-            lang,
-            "MMB / Alt+LMB orbit  ·  Shift+drag pan  ·  Wheel zoom  ·  Double-click focus",
-            "Chuột giữa / Alt+trái xoay  ·  Shift+kéo di chuyển  ·  Cuộn thu phóng  ·  Nhấp đúp lấy nét",
-        );
+        let hint = if self.store.settings.touchpad {
+            tr(
+                lang,
+                "2-finger swipe orbit  ·  2-finger pinch zoom  ·  Shift+swipe pan  ·  Double-click focus",
+                "Lướt 2 ngón xoay  ·  Chụm 2 ngón zoom  ·  Shift+lướt pan  ·  Nhấp đúp lấy nét",
+            )
+        } else {
+            tr(
+                lang,
+                "MMB / Alt+LMB orbit  ·  Shift+drag pan  ·  Wheel zoom  ·  Double-click focus",
+                "Chuột giữa / Alt+trái xoay  ·  Shift+kéo di chuyển  ·  Cuộn thu phóng  ·  Nhấp đúp lấy nét",
+            )
+        };
         let hint_color = Color32::from_rgba_unmultiplied(165, 176, 196, 190);
         painter.text(
             pos2(rect.min.x + 14.0, rect.bottom() - 12.0),

@@ -30,6 +30,12 @@ pub struct RenderSettings {
     pub contrast: f32,
     /// Use the muted pastel anatomical palette instead of raw pack colors.
     pub pastel: bool,
+    /// Structure id to draw the pulsing x-ray glow on (`None` = off). This is
+    /// independent of the plain selection tint, so exam feedback can glow the
+    /// correct answer while the student's own pick stays selected.
+    pub highlight: Option<u32>,
+    /// Highlight pulse brightness (0..=1); ignored when `highlight` is `None`.
+    pub pulse: f32,
 }
 
 impl Default for RenderSettings {
@@ -39,9 +45,14 @@ impl Default for RenderSettings {
             cavity: 1.0,
             contrast: 1.0,
             pastel: true,
+            highlight: None,
+            pulse: 0.0,
         }
     }
 }
+
+/// Single-channel silhouette mask used by highlight mode (sample count 1).
+const HIGHLIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -93,14 +104,18 @@ struct Target {
     msaa_color_view: Option<wgpu::TextureView>,
     _msaa_normal_tex: Option<wgpu::Texture>,
     msaa_normal_view: Option<wgpu::TextureView>,
-    /// Bind group for the post pass: scene color, normals, depth, sampler.
+    /// Highlight-mode silhouette mask of the selected structure.
+    _highlight_tex: wgpu::Texture,
+    highlight_view: wgpu::TextureView,
+    /// Bind group for the post pass: scene color, normals, depth, sampler, highlight mask.
     post_bg: wgpu::BindGroup,
 }
 
-/// Everything that affects the pixels of the rendered scene. When the key is
-/// unchanged the GPU pass is skipped and the previous texture is reused.
+/// Everything that requires the geometry + mask passes to re-run. Pulses of
+/// highlight mode are deliberately excluded: a pulse-only change re-runs only
+/// the cheap fullscreen post pass against the cached scene attachments.
 #[derive(PartialEq, Eq, Clone)]
-struct RenderKey {
+struct SceneKey {
     vp: [u32; 16],
     eye: [u32; 3],
     key_dir: [u32; 3],
@@ -112,6 +127,8 @@ struct RenderKey {
     revision: u64,
     selected: Option<u32>,
     hovered: Option<u32>,
+    /// Structure id drawn into the highlight mask (`None` when highlight is off).
+    highlight: Option<u32>,
     width: u32,
     height: u32,
 }
@@ -150,6 +167,8 @@ pub struct Renderer {
     fade_pipeline: wgpu::RenderPipeline,
     opaque_pipeline_msaa: wgpu::RenderPipeline,
     fade_pipeline_msaa: wgpu::RenderPipeline,
+    /// Depth-independent silhouette pass for highlight mode (R8Unorm target).
+    mask_pipeline: wgpu::RenderPipeline,
     post_layout: wgpu::BindGroupLayout,
     post_pipeline: wgpu::RenderPipeline,
     post_layout_msaa: wgpu::BindGroupLayout,
@@ -157,7 +176,8 @@ pub struct Renderer {
     post_sampler: wgpu::Sampler,
 
     target: Option<Target>,
-    last_render_key: Option<RenderKey>,
+    last_scene_key: Option<SceneKey>,
+    last_pulse_bits: u32,
 }
 
 fn align_up(v: usize, align: usize) -> usize {
@@ -666,6 +686,51 @@ impl Renderer {
             4,
         );
 
+        // ---- highlight mask pass: depth-independent silhouette -----------
+        let mask_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("anatomy.mask_layout"),
+            bind_group_layouts: &[Some(&globals_layout)],
+            immediate_size: 0,
+        });
+        let mask_vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: 24,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 0,
+                shader_location: 0,
+            }],
+        };
+        let mask_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("anatomy.mask"),
+            layout: Some(&mask_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_mask"),
+                compilation_options: Default::default(),
+                buffers: &[Some(mask_vertex_layout)],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_mask"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HIGHLIGHT_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // ---- post-process: FXAA + depth/normal contour --------------------
         // Two variants share post.wgsl; the MSAA variant binds the multisampled
         // depth texture (sample 0) while color/normal are resolved beforehand.
@@ -707,6 +772,16 @@ impl Renderer {
                         binding: 3,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
                         count: None,
                     },
                 ],
@@ -809,13 +884,15 @@ impl Renderer {
             fade_pipeline,
             opaque_pipeline_msaa,
             fade_pipeline_msaa,
+            mask_pipeline,
             post_layout,
             post_pipeline,
             post_layout_msaa,
             post_pipeline_msaa,
             post_sampler,
             target: None,
-            last_render_key: None,
+            last_scene_key: None,
+            last_pulse_bits: 0,
         }
     }
 
@@ -866,6 +943,7 @@ impl Renderer {
         let scene_color_tex = make_tex("anatomy.scene_color", COLOR_FORMAT, target_usage, 1);
         let normal_tex = make_tex("anatomy.normal", NORMAL_FORMAT, target_usage, 1);
         let final_tex = make_tex("anatomy.final", COLOR_FORMAT, target_usage, 1);
+        let highlight_tex = make_tex("anatomy.highlight_mask", HIGHLIGHT_FORMAT, target_usage, 1);
 
         let (depth_tex, msaa_color_tex, msaa_normal_tex) = if sample_count > 1 {
             (
@@ -897,6 +975,7 @@ impl Renderer {
         let normal_view = normal_tex.create_view(&Default::default());
         let depth_view = depth_tex.create_view(&Default::default());
         let final_view = final_tex.create_view(&Default::default());
+        let highlight_view = highlight_tex.create_view(&Default::default());
         let msaa_color_view = msaa_color_tex.as_ref().map(|t| t.create_view(&Default::default()));
         let msaa_normal_view = msaa_normal_tex.as_ref().map(|t| t.create_view(&Default::default()));
         let post_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -923,6 +1002,10 @@ impl Renderer {
                     binding: 3,
                     resource: wgpu::BindingResource::Sampler(&self.post_sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&highlight_view),
+                },
             ],
         });
         self.target = Some(Target {
@@ -941,10 +1024,12 @@ impl Renderer {
             msaa_color_view,
             _msaa_normal_tex: msaa_normal_tex,
             msaa_normal_view,
+            _highlight_tex: highlight_tex,
+            highlight_view,
             post_bg,
         });
         // The new texture is blank until the next render pass.
-        self.last_render_key = None;
+        self.last_scene_key = None;
         true
     }
 
@@ -961,7 +1046,7 @@ impl Renderer {
         };
         write_draw_slots(&self.queue, &self.draw_buf, slots, self.slot_size);
         self.current_pastel = Some(pastel);
-        self.last_render_key = None;
+        self.last_scene_key = None;
     }
 
     /// Push opacity/selection/hover flags to the GPU when the scene changed.
@@ -1026,7 +1111,15 @@ impl Renderer {
             settings.contrast.clamp(0.5, 1.5),
         ];
 
-        let key = RenderKey {
+        let highlight_id = settings
+            .highlight
+            .filter(|&id| scene.is_visible(id) && (id as usize) < self.struct_ranges.len());
+        let pulse = if highlight_id.is_some() {
+            settings.pulse.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let key = SceneKey {
             vp: view_proj.to_cols_array().map(f32::to_bits),
             eye: [eye.x.to_bits(), eye.y.to_bits(), eye.z.to_bits()],
             key_dir: [key_dir.x.to_bits(), key_dir.y.to_bits(), key_dir.z.to_bits()],
@@ -1038,10 +1131,13 @@ impl Renderer {
             revision: scene.revision,
             selected: scene.selected,
             hovered: scene.hovered,
+            highlight: highlight_id,
             width: target.width,
             height: target.height,
         };
-        if self.last_render_key.as_ref() == Some(&key) {
+        let pulse_bits = pulse.to_bits();
+        let scene_dirty = self.last_scene_key.as_ref() != Some(&key);
+        if !scene_dirty && self.last_pulse_bits == pulse_bits {
             return;
         }
 
@@ -1051,7 +1147,7 @@ impl Renderer {
             light_dir: [key_dir.x, key_dir.y, key_dir.z, 0.0],
             fill_dir: [fill_dir.x, fill_dir.y, fill_dir.z, 0.0],
             params: [near, far, 0.0, 0.0],
-            render_params: [rp[0], rp[1], rp[2], 0.0],
+            render_params: [rp[0], rp[1], rp[2], pulse],
         };
         self.queue
             .write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
@@ -1062,6 +1158,7 @@ impl Renderer {
                 label: Some("anatomy.frame"),
             });
 
+        if scene_dirty {
         // ---- geometry pass: color + normals + depth ------------------------
         let color_view = target
             .msaa_color_view
@@ -1176,7 +1273,41 @@ impl Renderer {
             }
         }
 
-        // ---- post pass: FXAA + contour -------------------------------------
+        // ---- highlight mask pass: depth-independent silhouette -------------
+        if let Some(sid) = highlight_id {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("anatomy.highlight_mask_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.highlight_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.mask_pipeline);
+            pass.set_bind_group(0, &self.globals_bg, &[]);
+            pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+            pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            let r = &self.struct_ranges[sid as usize];
+            for p in &self.prims[r.start as usize..r.end as usize] {
+                pass.draw_indexed(p.index_start..p.index_start + p.index_count, 0, 0..1);
+            }
+        }
+        }
+
+        // ---- post pass: FXAA + contour + highlight glow --------------------
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("anatomy.post_pass"),
@@ -1205,7 +1336,8 @@ impl Renderer {
         }
 
         self.queue.submit(Some(encoder.finish()));
-        self.last_render_key = Some(key);
+        self.last_scene_key = Some(key);
+        self.last_pulse_bits = pulse_bits;
     }
 }
 

@@ -13,6 +13,24 @@ use eframe::egui::{
 use glam::{Mat4, Vec3};
 use std::time::{Duration, Instant};
 
+/// Smooth highlight pulse in `0..=1` (dimmest at t = 0, brightest at half of
+/// the 1.2 s cycle).
+pub(super) fn highlight_pulse(t: f64) -> f32 {
+    const PERIOD_SECS: f64 = 1.2;
+    let phase = t.rem_euclid(PERIOD_SECS) / PERIOD_SECS * std::f64::consts::TAU;
+    (0.5 - 0.5 * phase.cos()) as f32
+}
+
+/// In exam feedback, structure questions always glow the correct answer so the
+/// student can see what they should have picked (their own pick keeps the plain
+/// selection tint). Landmark questions have no glow target.
+fn feedback_correct_structure(res: &crate::exam::QResult) -> Option<u32> {
+    match &res.question {
+        Question::Structure { target } => Some(*target),
+        Question::Landmark { .. } => None,
+    }
+}
+
 fn project_point(vp: Mat4, rect: Rect, p: [f32; 3]) -> Option<Pos2> {
     let (u, v, _) = project_to_screen(vp, Vec3::from_array(p))?;
     Some(Pos2::new(
@@ -37,6 +55,31 @@ fn draw_marker_dot(painter: &egui::Painter, p: Pos2, color: Color32, radius: f32
 }
 
 impl App {
+    /// Structure that should currently receive the pulsing x-ray glow.
+    /// - Study: the selected structure while the Select tool is active.
+    /// - Exam: during feedback for a structure question, the correct answer.
+    fn highlight_target(&self) -> Option<u32> {
+        match self.exam.as_ref() {
+            None => {
+                if self.tool == Tool::Select {
+                    self.scene.selected
+                } else {
+                    None
+                }
+            }
+            Some(exam) => {
+                if exam.session.phase == Phase::Feedback {
+                    exam.session
+                        .results
+                        .last()
+                        .and_then(feedback_correct_structure)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
     /// Nearest visible structure under the viewport pixel `px` (relative to
     /// the rendered rect, origin top-left) via CPU raycast.
     fn pick_structure(&self, vp: Mat4, px: (f32, f32), size: (u32, u32)) -> Option<u32> {
@@ -234,6 +277,12 @@ impl App {
                         .to_owned(),
                         tr(
                             lang,
+                            "Select glows the selected structure, visible through other structures",
+                            "Chọn phát sáng cấu trúc đang chọn, nhìn xuyên qua các cấu trúc khác",
+                        )
+                        .to_owned(),
+                        tr(
+                            lang,
                             "Ctrl+Z undo · Ctrl+Y / Ctrl+Shift+Z redo",
                             "Ctrl+Z hoàn tác · Ctrl+Y / Ctrl+Shift+Z làm lại",
                         )
@@ -362,6 +411,15 @@ impl App {
         let target_h = (rect.height() * render_scale).round().max(1.0) as u32;
         let scale_x = target_w as f32 / rect.width().max(1.0);
         let scale_y = target_h as f32 / rect.height().max(1.0);
+        let highlight_target = self
+            .highlight_target()
+            .filter(|&id| self.scene.is_visible(id));
+        let pulse = if highlight_target.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            highlight_pulse(ui.input(|i| i.time))
+        } else {
+            0.0
+        };
         let render_settings = anatomy_render::RenderSettings {
             contours: if fast_mode {
                 0.0
@@ -375,6 +433,8 @@ impl App {
             },
             contrast: self.store.settings.contrast,
             pastel: self.store.settings.pastel,
+            highlight: highlight_target,
+            pulse,
         };
         let msaa = if fast_mode {
             1
@@ -626,6 +686,11 @@ impl App {
 
         // ---- overlay: reset camera / show all / help (bottom-right) -----------
         painter.rect_filled(
+            overlay_group.translate(vec2(3.0, 3.0)),
+            CornerRadius::same(theme::RADIUS_MD),
+            theme::OVERLAY_SHADOW,
+        );
+        painter.rect_filled(
             overlay_group,
             CornerRadius::same(theme::RADIUS_MD),
             theme::OVERLAY_BG,
@@ -633,7 +698,7 @@ impl App {
         painter.rect_stroke(
             overlay_group,
             CornerRadius::same(theme::RADIUS_MD),
-            Stroke::new(1.0, theme::OVERLAY_BORDER),
+            Stroke::new(theme::BORDER_W, theme::OVERLAY_BORDER),
             StrokeKind::Inside,
         );
         let make_btn_rect = |i: f32| {
@@ -689,7 +754,13 @@ impl App {
                 painter.rect_filled(
                     rect_btn,
                     CornerRadius::same(theme::RADIUS_SM),
-                    theme::ACCENT_DARK,
+                    theme::ACCENT,
+                );
+                painter.rect_stroke(
+                    rect_btn,
+                    CornerRadius::same(theme::RADIUS_SM),
+                    Stroke::new(theme::BORDER_W, theme::OUTLINE),
+                    StrokeKind::Inside,
                 );
             } else if resp_btn.hovered() {
                 painter.rect_filled(
@@ -697,9 +768,15 @@ impl App {
                     CornerRadius::same(theme::RADIUS_SM),
                     theme::BG_HOVER,
                 );
+                painter.rect_stroke(
+                    rect_btn,
+                    CornerRadius::same(theme::RADIUS_SM),
+                    Stroke::new(theme::BORDER_W, theme::BORDER_STRONG),
+                    StrokeKind::Inside,
+                );
             }
             let tint = if active {
-                theme::ACCENT_SOFT
+                theme::ON_ACCENT
             } else if resp_btn.hovered() {
                 theme::TEXT
             } else {
@@ -734,7 +811,7 @@ impl App {
             painter.rect_stroke(
                 help_rect,
                 CornerRadius::same(theme::RADIUS_MD),
-                Stroke::new(1.0, theme::BORDER_STRONG),
+                Stroke::new(theme::BORDER_W, theme::OVERLAY_BORDER),
                 StrokeKind::Inside,
             );
             let mut y = help_rect.min.y + 10.0;
@@ -781,7 +858,7 @@ impl App {
         painter.rect_stroke(
             hint_rect,
             CornerRadius::same(theme::RADIUS_MD),
-            Stroke::new(1.0, theme::OVERLAY_BORDER),
+            Stroke::new(theme::BORDER_W, theme::OVERLAY_BORDER),
             StrokeKind::Inside,
         );
         let hint_icon_rect = Rect::from_center_size(
@@ -835,7 +912,7 @@ impl App {
                                 painter.rect_stroke(
                                     chip,
                                     CornerRadius::same(theme::RADIUS_SM),
-                                    Stroke::new(1.0, theme::BORDER_STRONG),
+                                    Stroke::new(theme::BORDER_W, theme::OVERLAY_BORDER),
                                     StrokeKind::Inside,
                                 );
                                 painter.galley(
@@ -871,5 +948,70 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{feedback_correct_structure, highlight_pulse};
+    use crate::exam::{QResult, Question};
+
+    #[test]
+    fn highlight_pulse_cycles_smoothly_within_unit_range() {
+        let period = 1.2;
+        assert!(highlight_pulse(0.0).abs() < 1e-6);
+        assert!((highlight_pulse(period * 0.5) - 1.0).abs() < 1e-6);
+        assert!((highlight_pulse(period) - highlight_pulse(0.0)).abs() < 1e-6);
+        for i in 0..=120 {
+            let p = highlight_pulse(period * i as f64 / 60.0);
+            assert!((0.0..=1.0).contains(&p));
+        }
+    }
+
+    #[test]
+    fn feedback_glow_targets_correct_answer_not_chosen_structure() {
+        let result = |question: Question, chosen: Option<u32>, correct: bool| QResult {
+            question,
+            chosen,
+            point: None,
+            correct,
+            timed_out: false,
+            ratio: None,
+        };
+        assert_eq!(
+            feedback_correct_structure(&result(
+                Question::Structure { target: 5 },
+                Some(3),
+                false
+            )),
+            Some(5)
+        );
+        assert_eq!(
+            feedback_correct_structure(&result(
+                Question::Structure { target: 5 },
+                Some(5),
+                true
+            )),
+            Some(5)
+        );
+        assert_eq!(
+            feedback_correct_structure(&result(
+                Question::Structure { target: 5 },
+                None,
+                false
+            )),
+            Some(5)
+        );
+        assert_eq!(
+            feedback_correct_structure(&result(
+                Question::Landmark {
+                    name: "x".into(),
+                    anchor: [0.0; 3],
+                },
+                Some(3),
+                false
+            )),
+            None
+        );
     }
 }

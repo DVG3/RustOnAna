@@ -1,22 +1,15 @@
-//! Top toolbar and the left study sidebar: search, filters, mode tabs,
-//! breadcrumb and the virtualized taxonomy tree.
+//! Top toolbar and the left study chooser: search, filters, mode tabs, the
+//! system list (pane 1) and the active system's structure list (pane 2).
 
 use super::{App, NavMode, Tool};
 use crate::icons::{self, Icon};
 use crate::theme::{self, tr};
-use crate::tree::{self, TreeRow};
+use crate::tree;
 use anatomy_core::Lang;
 use eframe::egui::{
-    self, Align, Color32, CursorIcon, FontFamily, FontId, Layout, RichText, ScrollArea, Stroke,
-    UiBuilder, Vec2,
+    self, Align, Color32, CursorIcon, FontFamily, FontId, Layout, Rect, RichText, ScrollArea,
+    Stroke, UiBuilder, Vec2, pos2,
 };
-
-enum TreeAction {
-    ToggleExpand(u32),
-    SetNodeVisible(u32, bool),
-    ToggleVisible(u32),
-    Select(u32, bool),
-}
 
 impl App {
     pub fn ui_topbar(&mut self, ui: &mut egui::Ui) {
@@ -24,13 +17,21 @@ impl App {
         let compact = ui.available_width() < 980.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = if compact { 6.0 } else { 10.0 };
-            ui.label(
-                RichText::new("RustOnAna")
-                    .size(theme::FONT_TITLE)
-                    .strong()
-                    .family(theme::semibold_family())
-                    .color(theme::TEXT),
-            );
+            egui::Frame::NONE
+                .fill(theme::ACCENT)
+                .stroke(Stroke::new(theme::BORDER_W, theme::OUTLINE))
+                .corner_radius(egui::CornerRadius::same(theme::RADIUS_SM))
+                .shadow(theme::hard_shadow(2, 2))
+                .inner_margin(egui::Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("RustOnAna")
+                            .size(theme::FONT_TITLE)
+                            .strong()
+                            .family(theme::display_family())
+                            .color(theme::ON_ACCENT),
+                    );
+                });
             if !compact {
                 ui.label(
                     RichText::new(tr(lang, "3D anatomy atlas", "Atlas giải phẫu 3D"))
@@ -45,13 +46,8 @@ impl App {
             } else {
                 &Tool::ALL
             };
-            egui::Frame::NONE
-                .fill(theme::BG_DEEP)
-                .stroke(Stroke::new(1.0, theme::BORDER))
-                .corner_radius(theme::RADIUS_MD)
-                .inner_margin(egui::Margin::same(3))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+            theme::track_frame().show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     ui.horizontal(|ui| {
                         for &tool in tools {
                             let active = self.tool == tool;
@@ -93,7 +89,7 @@ impl App {
                         RichText::new(label)
                             .strong()
                             .family(theme::semibold_family())
-                            .color(theme::TEXT),
+                            .color(theme::ON_ACCENT),
                     );
                     if ui.add(btn).clicked() {
                         if finished {
@@ -240,13 +236,8 @@ impl App {
 
         // ---- mode switch + filters toggle ---------------------------------
         ui.horizontal(|ui| {
-            egui::Frame::NONE
-                .fill(theme::BG_DEEP)
-                .stroke(Stroke::new(1.0, theme::BORDER))
-                .corner_radius(theme::RADIUS_MD)
-                .inner_margin(egui::Margin::same(3))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+            theme::segmented_frame().show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     ui.horizontal(|ui| {
                         if theme::segment_button(
                             ui,
@@ -283,9 +274,8 @@ impl App {
                 });
             if self.nav_mode == NavMode::Tree {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let active_count = self.filter_systems.len()
-                        + usize::from(self.only_visible)
-                        + usize::from(self.depth_limit > 0);
+                    let active_count =
+                        self.filter_systems.len() + usize::from(self.only_visible);
                     let label = if active_count > 0 {
                         format!("{} · {}", tr(lang, "Filters", "Bộ lọc"), active_count)
                     } else {
@@ -330,368 +320,407 @@ impl App {
 
         ui.add_space(6.0);
 
-        // ---- breadcrumb in a fixed-height slot (no tree jump) -------------
-        let mut expand_node: Option<u32> = None;
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 24.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                if let Some(sel) = self.scene.selected {
-                    if let Some(data) = self.data.as_ref() {
-                        let anatomy = data.anatomy();
-                        if let Some(s) = anatomy.structures.get(sel as usize) {
-                            let path: Vec<String> = anatomy
-                                .node_path(s.node)
-                                .into_iter()
-                                .map(|n| anatomy.node_name(n, lang))
-                                .collect();
-                            let sname = anatomy.structure_name(sel, lang);
-                            let full_path = if path.is_empty() {
-                                sname.clone()
-                            } else {
-                                format!("{} / {}", path.join(" / "), sname)
-                            };
-                            let short = if path.len() > 2 {
-                                format!(
-                                    "… / {} / {} / {}",
-                                    path[path.len() - 2],
-                                    path[path.len() - 1],
-                                    sname
-                                )
-                            } else {
-                                full_path.clone()
-                            };
-                            let resp = ui
-                                .add(
-                                    egui::Label::new(
-                                        RichText::new(short)
-                                            .size(theme::FONT_MICRO)
-                                            .color(theme::TEXT_DIM),
-                                    )
-                                    .sense(egui::Sense::click())
-                                    .truncate(),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .on_hover_text(format!(
-                                    "{}\n{}",
-                                    full_path,
-                                    tr(lang, "Click to reveal in tree", "Nhấp để hiện trong cây")
-                                ));
-                            if resp.clicked() {
-                                expand_node = Some(s.node);
-                            }
-                        }
-                    }
-                } else {
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "No structure selected",
-                            "Chưa chọn cấu trúc",
-                        ))
-                        .size(theme::FONT_MICRO)
-                        .color(theme::TEXT_FAINT),
-                    );
-                }
-            },
-        );
-        if let Some(n) = expand_node {
-            if let Some(data) = self.data.as_ref() {
-                tree::expand_ancestors(data.anatomy(), n, &mut self.tree_expanded);
-            }
-        }
-        ui.separator();
-
-        // ---- taxonomy tree -------------------------------------------------
+        // ---- system list (pane 1) ------------------------------------------
         let Some(data) = self.data.as_ref() else {
             return;
         };
+        let anatomy = data.anatomy();
         let filter = if self.filter_systems.is_empty() {
             None
         } else {
             Some(&self.filter_systems)
         };
-        let rows = tree::flatten(
-            data.anatomy(),
-            &self.tree_expanded,
-            self.depth_limit,
-            filter,
-        );
-        let vis_counts = tree::visibility_counts(data.anatomy(), &self.scene);
-        let mut actions: Vec<TreeAction> = Vec::new();
-        let mut hovered: Option<u32> = None;
+        let vis_counts = tree::visibility_counts(anatomy, &self.scene);
+        let systems: Vec<(u32, String, usize, usize)> = anatomy
+            .roots
+            .iter()
+            .filter_map(|&root| {
+                let tn = anatomy.nodes.get(root as usize)?;
+                if let Some(f) = filter {
+                    if !f.is_empty() && !tn.system_idx.is_some_and(|s| f.contains(&s)) {
+                        return None;
+                    }
+                }
+                let (vis, total) = vis_counts.get(root as usize).copied().unwrap_or((0, 0));
+                Some((root, anatomy.node_name(root, lang), vis, total))
+            })
+            .collect();
+
+        theme::section_label(ui, tr(lang, "Choose a system", "Chọn hệ"));
+        ui.add_space(6.0);
+
+        if systems.is_empty() {
+            ui.label(
+                RichText::new(tr(
+                    lang,
+                    "No systems match the current filters.",
+                    "Không có hệ nào khớp bộ lọc hiện tại.",
+                ))
+                .size(theme::FONT_META)
+                .color(theme::TEXT_FAINT),
+            );
+            return;
+        }
+
+        let active_sys = self.active_system;
+        let mut open_sys: Option<u32> = None;
+        let mut set_node_vis: Option<(u32, bool)> = None;
         ScrollArea::vertical()
-            .id_salt("taxonomy_tree")
+            .id_salt("system_list")
             .auto_shrink([false, false])
-            .show_rows(ui, 28.0, rows.len(), |ui, range| {
-                for i in range {
-                    let row_width = ui.available_width();
-                    match rows[i] {
-                        TreeRow::Node {
-                            node,
-                            depth,
-                            has_children,
-                            expanded,
-                            flat,
-                            count,
-                        } => {
-                            let Some(data) = self.data.as_ref() else {
-                                continue;
-                            };
-                            let anatomy = data.anatomy();
-                            let name = anatomy.node_name(node, lang);
-                            let (vis, total) = vis_counts
-                                .get(node as usize)
-                                .copied()
-                                .unwrap_or((0, 0));
-                            let is_root = depth == 0;
-                            let (rect, _) = ui.allocate_exact_size(
-                                Vec2::new(row_width, 28.0),
-                                egui::Sense::hover(),
-                            );
-                            let row_hovered = ui.rect_contains_pointer(rect);
-                            if row_hovered {
-                                ui.painter().rect_filled(
-                                    rect,
-                                    egui::CornerRadius::same(theme::RADIUS_SM),
-                                    theme::BG_HOVER,
-                                );
-                            }
-                            let mut row = ui.new_child(
-                                UiBuilder::new()
-                                    .max_rect(rect.shrink2(Vec2::new(3.0, 0.0)))
-                                    .layout(Layout::left_to_right(Align::Center)),
-                            );
-                            row.spacing_mut().item_spacing.x = 3.0;
-                            row.add_space(2.0 + depth as f32 * 13.0);
-                            if has_children {
-                                let arrow = if expanded {
-                                    Icon::ChevronDown
-                                } else {
-                                    Icon::ChevronRight
-                                };
-                                if theme::icon_button(
-                                    &mut row,
-                                    arrow,
-                                    18.0,
-                                    theme::TEXT_DIM,
-                                    false,
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    actions.push(TreeAction::ToggleExpand(node));
-                                }
-                            } else {
-                                row.add_space(18.0);
-                            }
-                            let fully_visible = total > 0 && vis == total;
-                            let state_icon = if total == 0 || vis == 0 {
-                                Icon::EyeOff
-                            } else if fully_visible {
-                                Icon::Eye
-                            } else {
-                                Icon::CircleHalf
-                            };
-                            if total > 0 && (!fully_visible || row_hovered) {
-                                let gc = if vis == 0 {
-                                    theme::TEXT_FAINT
-                                } else if fully_visible {
-                                    theme::TEXT_DIM
-                                } else {
-                                    theme::INFO_COLOR
-                                };
-                                if theme::icon_button(
-                                    &mut row,
-                                    state_icon,
-                                    18.0,
-                                    gc,
-                                    false,
-                                    true,
-                                )
-                                .on_hover_text(tr(
-                                    lang,
-                                    "Click to show / hide this folder",
-                                    "Nhấp để hiện / ẩn thư mục này",
-                                ))
-                                .clicked()
-                                {
-                                    actions.push(TreeAction::SetNodeVisible(node, vis != total));
-                                }
-                            } else {
-                                row.add_space(18.0);
-                            }
-                            let color = if is_root {
-                                theme::ACCENT_SOFT
-                            } else {
-                                theme::TEXT
-                            };
-                            let mut rich = RichText::new(name)
-                                .size(if is_root {
-                                    theme::FONT_BODY
-                                } else {
-                                    theme::FONT_META
-                                })
-                                .strong()
-                                .color(color);
-                            if is_root {
-                                rich = rich.family(theme::semibold_family());
-                            }
-                            let count_w = 46.0;
-                            let name_w = (row.available_width() - count_w).max(40.0);
-                            let lr = row
-                                .add_sized(
-                                    [name_w, 20.0],
-                                    egui::Label::new(rich)
-                                        .sense(egui::Sense::click())
-                                        .truncate(),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand);
-                            if lr.clicked() && has_children {
-                                actions.push(TreeAction::ToggleExpand(node));
-                            }
-                            let count_text = if flat && has_children {
-                                format!("({count} …)")
-                            } else {
-                                format!("({count})")
-                            };
-                            row.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(
-                                    RichText::new(count_text)
-                                        .size(theme::FONT_MICRO)
-                                        .monospace()
-                                        .color(theme::TEXT_FAINT),
-                                );
-                            });
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                for (root, name, vis, total) in &systems {
+                    let active = active_sys == Some(*root);
+                    let row_w = (ui.available_width() - 4.0).max(60.0);
+                    let row_h = 46.0;
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(row_w, row_h), egui::Sense::click());
+                    theme::paint_brutal(ui, rect, &resp, active, true, theme::RADIUS_SM);
+                    let hovered = resp.hovered();
+                    let content = rect.translate(theme::press_offset(&resp, true));
+                    let fg = if active { theme::ON_ACCENT } else { theme::TEXT };
+                    let count_color = if active { theme::ON_ACCENT } else { theme::TEXT_FAINT };
+
+                    let eye_size = 24.0;
+                    let eye_rect = Rect::from_min_size(
+                        pos2(
+                            rect.max.x - 6.0 - eye_size,
+                            rect.center().y - eye_size * 0.5,
+                        ),
+                        Vec2::splat(eye_size),
+                    );
+
+                    let painter = ui.painter();
+                    let count_galley = painter.layout_no_wrap(
+                        format!("({total})"),
+                        FontId::new(theme::FONT_MICRO, FontFamily::Monospace),
+                        count_color,
+                    );
+                    let count_x = rect.max.x - 6.0 - eye_size - 8.0 - count_galley.size().x;
+                    let name_x = content.min.x + 12.0;
+                    let name_w = (count_x - name_x - 8.0).max(24.0);
+                    let name_galley = theme::trunc_galley(
+                        painter,
+                        name,
+                        theme::semibold_font(theme::FONT_BODY),
+                        fg,
+                        name_w,
+                    );
+                    painter.galley(
+                        pos2(name_x, content.center().y - name_galley.size().y * 0.5),
+                        name_galley,
+                        fg,
+                    );
+                    painter.galley(
+                        pos2(count_x, content.center().y - count_galley.size().y * 0.5),
+                        count_galley,
+                        count_color,
+                    );
+
+                    let fully_visible = *total > 0 && *vis == *total;
+                    let state_icon = if *total == 0 || *vis == 0 {
+                        Icon::EyeOff
+                    } else if fully_visible {
+                        Icon::Eye
+                    } else {
+                        Icon::CircleHalf
+                    };
+                    if *total > 0 && (!fully_visible || hovered || active) {
+                        let gc = if active {
+                            theme::ON_ACCENT
+                        } else if *vis == 0 {
+                            theme::TEXT_FAINT
+                        } else if fully_visible {
+                            theme::TEXT_DIM
+                        } else {
+                            theme::INFO_COLOR
+                        };
+                        let mut child = ui.new_child(
+                            UiBuilder::new()
+                                .id_salt(("sys_eye", *root))
+                                .max_rect(eye_rect)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        if theme::icon_button(&mut child, state_icon, eye_size, gc, false, true)
+                            .on_hover_text(tr(
+                                lang,
+                                "Click to show / hide this system",
+                                "Nhấp để hiện / ẩn hệ này",
+                            ))
+                            .clicked()
+                        {
+                            set_node_vis = Some((*root, *vis != *total));
                         }
-                        TreeRow::Structure { id, depth, .. } => {
-                            let Some(data) = self.data.as_ref() else {
-                                continue;
-                            };
-                            let anatomy = data.anatomy();
-                            let Some(s) = anatomy.structures.get(id as usize) else {
-                                continue;
-                            };
-                            let name = anatomy.structure_name(id, lang);
-                            let selected = self.scene.selected == Some(id);
-                            let visible = self.scene.is_visible(id);
-                            let variant = s.variant;
-                            let (rect, _) = ui.allocate_exact_size(
-                                Vec2::new(row_width, 28.0),
-                                egui::Sense::hover(),
-                            );
-                            let row_hovered = ui.rect_contains_pointer(rect);
-                            if selected {
-                                ui.painter().rect_filled(
-                                    rect,
-                                    egui::CornerRadius::same(theme::RADIUS_SM),
-                                    theme::ACCENT_DARK,
-                                );
-                            } else if row_hovered {
-                                ui.painter().rect_filled(
-                                    rect,
-                                    egui::CornerRadius::same(theme::RADIUS_SM),
-                                    theme::BG_HOVER,
-                                );
-                            }
-                            let mut row = ui.new_child(
-                                UiBuilder::new()
-                                    .max_rect(rect.shrink2(Vec2::new(3.0, 0.0)))
-                                    .layout(Layout::left_to_right(Align::Center)),
-                            );
-                            row.spacing_mut().item_spacing.x = 3.0;
-                            row.add_space(2.0 + depth as f32 * 13.0);
-                            row.add_space(18.0);
-                            if !visible || row_hovered {
-                                let state_icon = if visible { Icon::Eye } else { Icon::EyeOff };
-                                let gc = if visible {
-                                    theme::TEXT_DIM
-                                } else {
-                                    theme::TEXT_FAINT
-                                };
-                                if theme::icon_button(
-                                    &mut row,
-                                    state_icon,
-                                    18.0,
-                                    gc,
-                                    false,
-                                    true,
-                                )
-                                .on_hover_text(tr(lang, "Show / hide", "Hiện / ẩn"))
-                                .clicked()
-                                {
-                                    actions.push(TreeAction::ToggleVisible(id));
-                                }
-                            } else {
-                                row.add_space(18.0);
-                            }
-                            let text_color = if selected {
-                                theme::ACCENT_SOFT
-                            } else if !visible {
-                                theme::TEXT_DIM
-                            } else if variant {
-                                theme::VARIANT_COLOR
-                            } else {
-                                theme::TEXT
-                            };
-                            let mut rich =
-                                RichText::new(name).size(theme::FONT_META).color(text_color);
-                            if selected {
-                                rich = rich.strong().family(theme::semibold_family());
-                            }
-                            let var_w = if variant { 34.0 } else { 0.0 };
-                            let name_w = (row.available_width() - var_w).max(40.0);
-                            let lr = row
-                                .add_sized(
-                                    [name_w, 20.0],
-                                    egui::Label::new(rich)
-                                        .sense(egui::Sense::click())
-                                        .truncate(),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand);
-                            if row_hovered {
-                                hovered = Some(id);
-                            }
-                            if lr.clicked() {
-                                actions.push(TreeAction::Select(id, false));
-                            }
-                            if lr.double_clicked() {
-                                actions.push(TreeAction::Select(id, true));
-                            }
-                            if variant {
-                                theme::tag(&mut row, "var", theme::VARIANT_COLOR);
-                            }
-                        }
+                    }
+
+                    let pointer_in_eye = ui.rect_contains_pointer(eye_rect);
+                    if resp.clicked() && !pointer_in_eye {
+                        open_sys = Some(*root);
+                    }
+                    if resp.hovered() {
+                        resp.on_hover_cursor(CursorIcon::PointingHand);
                     }
                 }
             });
 
-        if let Some(h) = hovered {
-            self.scene.set_hovered(Some(h));
+        if let Some(root) = open_sys {
+            self.active_system = Some(root);
+            self.sys_scroll_to = None;
         }
-        for act in actions {
-            match act {
-                TreeAction::ToggleExpand(n) => {
-                    if !self.tree_expanded.remove(&n) {
-                        self.tree_expanded.insert(n);
-                    }
-                }
-                TreeAction::SetNodeVisible(n, vis) => {
-                    if let Some(data) = self.data.as_ref() {
-                        let anatomy = data.anatomy();
-                        self.scene.set_node_visible(anatomy, n, vis);
-                    }
-                }
-                TreeAction::ToggleVisible(id) => self.scene.toggle_visible(id),
-                TreeAction::Select(id, focus) => {
-                    self.select_structure(id, focus);
-                    if focus {
-                        self.tool = Tool::Select;
-                    }
-                }
+        if let Some((root, vis)) = set_node_vis {
+            if let Some(data) = self.data.as_ref() {
+                let anatomy = data.anatomy();
+                self.scene.set_node_visible(anatomy, root, vis);
             }
         }
     }
+
+    /// Second chooser pane: every structure in the active system, flat and
+    /// virtualised. Each row is a brutal block button with an eye toggle.
+    pub fn ui_system_structures_panel(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let Some(root) = self.active_system else {
+            return;
+        };
+        let info = self.data.as_ref().and_then(|data| {
+            let anatomy = data.anatomy();
+            if !anatomy.roots.contains(&root) {
+                return None;
+            }
+            Some((
+                anatomy.node_name(root, lang),
+                tree::root_structure_ids(anatomy, root),
+            ))
+        });
+        let Some((sys_name, ids)) = info else {
+            self.active_system = None;
+            self.sys_scroll_to = None;
+            return;
+        };
+
+        let selected_id = self.scene.selected;
+        let selected_pos = selected_id.and_then(|sel| ids.iter().position(|&x| x == sel));
+        let selected_name = selected_pos.and_then(|pos| {
+            let data = self.data.as_ref()?;
+            Some(data.anatomy().structure_name(ids[pos], lang))
+        });
+
+        // ---- header --------------------------------------------------------
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let w = (ui.available_width() - 24.0 - ui.spacing().item_spacing.x).max(40.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(w, 26.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&sys_name)
+                                .size(theme::FONT_TITLE)
+                                .strong()
+                                .family(theme::semibold_family())
+                                .color(theme::TEXT),
+                        )
+                        .truncate(),
+                    );
+                },
+            );
+            if theme::icon_button(ui, Icon::Close, 24.0, theme::TEXT_DIM, false, true)
+                .on_hover_text(tr(lang, "Close this panel", "Đóng bảng này"))
+                .clicked()
+            {
+                close = true;
+            }
+        });
+        let mut meta = format!("{} {}", ids.len(), tr(lang, "structures", "cấu trúc"));
+        if let Some(name) = &selected_name {
+            meta = format!("{meta} · {name}");
+        }
+        ui.add(
+            egui::Label::new(
+                RichText::new(meta)
+                    .size(theme::FONT_MICRO)
+                    .color(theme::TEXT_DIM),
+            )
+            .truncate(),
+        );
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
+
+        if close {
+            self.active_system = None;
+            self.sys_scroll_to = None;
+            return;
+        }
+
+        // ---- structure rows -------------------------------------------------
+        let scroll_to = self.sys_scroll_to.take();
+        let Some(data) = self.data.as_ref() else {
+            return;
+        };
+        let anatomy = data.anatomy();
+        let scene = &self.scene;
+        let row_h = 32.0;
+        let row_gap = 6.0;
+        let step = row_h + row_gap;
+        let mut area = ScrollArea::vertical()
+            .id_salt("system_structures")
+            .auto_shrink([false, false]);
+        if let Some(target) = scroll_to {
+            if let Some(pos) = ids.iter().position(|&x| x == target) {
+                area = area.vertical_scroll_offset((pos as f32 * step - step).max(0.0));
+            }
+        }
+        let mut pick: Option<(u32, bool)> = None;
+        let mut toggle_vis: Option<u32> = None;
+        let mut hovered: Option<u32> = None;
+        let active_sel = self.scene.selected;
+        area.show_rows(ui, step, ids.len(), |ui, range| {
+            for i in range {
+                let id = ids[i];
+                let Some(s) = anatomy.structures.get(id as usize) else {
+                    continue;
+                };
+                let name = anatomy.structure_name(id, lang);
+                let selected = active_sel == Some(id);
+                let visible = scene.is_visible(id);
+                let variant = s.variant;
+                let row_w = (ui.available_width() - 4.0).max(60.0);
+                let (rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(row_w, row_h), egui::Sense::click());
+                theme::paint_brutal(ui, rect, &resp, selected, true, theme::RADIUS_SM);
+                let content = rect.translate(theme::press_offset(&resp, true));
+                let row_hovered = ui.rect_contains_pointer(rect);
+                let fg = if selected {
+                    theme::ON_ACCENT
+                } else if !visible {
+                    theme::TEXT_DIM
+                } else if variant {
+                    theme::VARIANT_COLOR
+                } else {
+                    theme::TEXT
+                };
+
+                let eye_size = 22.0;
+                let eye_rect = Rect::from_min_size(
+                    pos2(
+                        rect.max.x - 5.0 - eye_size,
+                        rect.center().y - eye_size * 0.5,
+                    ),
+                    Vec2::splat(eye_size),
+                );
+                let var_w = if variant { 32.0 } else { 0.0 };
+                let left = content.min.x + 10.0;
+                let name_w =
+                    (rect.max.x - 5.0 - eye_size - 6.0 - var_w - left - 6.0).max(20.0);
+                let font = if selected {
+                    theme::semibold_font(theme::FONT_META)
+                } else {
+                    FontId::new(theme::FONT_META, FontFamily::Proportional)
+                };
+                let painter = ui.painter();
+                let galley = theme::trunc_galley(painter, &name, font, fg, name_w);
+                painter.galley(
+                    pos2(left, content.center().y - galley.size().y * 0.5),
+                    galley,
+                    fg,
+                );
+                if variant {
+                    let tag_w = 28.0;
+                    let tag_h = 16.0;
+                    let tag_rect = Rect::from_min_size(
+                        pos2(
+                            rect.max.x - 5.0 - eye_size - 6.0 - tag_w,
+                            content.center().y - tag_h * 0.5,
+                        ),
+                        Vec2::new(tag_w, tag_h),
+                    );
+                    painter.rect_filled(
+                        tag_rect,
+                        egui::CornerRadius::same(theme::RADIUS_SM),
+                        theme::BG_DEEP,
+                    );
+                    painter.rect_stroke(
+                        tag_rect,
+                        egui::CornerRadius::same(theme::RADIUS_SM),
+                        Stroke::new(theme::BORDER_W, theme::OUTLINE),
+                        egui::StrokeKind::Inside,
+                    );
+                    let tg = painter.layout_no_wrap(
+                        "var".to_owned(),
+                        FontId::new(theme::FONT_MICRO, FontFamily::Monospace),
+                        theme::VARIANT_COLOR,
+                    );
+                    painter.galley(
+                        pos2(
+                            tag_rect.center().x - tg.size().x * 0.5,
+                            tag_rect.center().y - tg.size().y * 0.5,
+                        ),
+                        tg,
+                        theme::VARIANT_COLOR,
+                    );
+                }
+
+                if row_hovered {
+                    hovered = Some(id);
+                }
+                if !visible || row_hovered || selected {
+                    let state_icon = if visible { Icon::Eye } else { Icon::EyeOff };
+                    let gc = if selected {
+                        theme::ON_ACCENT
+                    } else if visible {
+                        theme::TEXT_DIM
+                    } else {
+                        theme::TEXT_FAINT
+                    };
+                    let mut child = ui.new_child(
+                        UiBuilder::new()
+                            .id_salt(("row_eye", id))
+                            .max_rect(eye_rect)
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+                    if theme::icon_button(&mut child, state_icon, eye_size, gc, false, true)
+                        .on_hover_text(tr(lang, "Show / hide", "Hiện / ẩn"))
+                        .clicked()
+                    {
+                        toggle_vis = Some(id);
+                    }
+                }
+                let pointer_in_eye = ui.rect_contains_pointer(eye_rect);
+                if !pointer_in_eye {
+                    if resp.clicked() {
+                        pick = Some((id, false));
+                    }
+                    if resp.double_clicked() {
+                        pick = Some((id, true));
+                    }
+                }
+                if resp.hovered() && !pointer_in_eye {
+                    resp.on_hover_cursor(CursorIcon::PointingHand);
+                }
+                ui.add_space(row_gap);
+            }
+        });
+
+        if let Some(h) = hovered {
+            self.scene.set_hovered(Some(h));
+        }
+        if let Some(id) = toggle_vis {
+            self.scene.toggle_visible(id);
+        }
+        if let Some((id, focus)) = pick {
+            self.select_structure(id, focus);
+            if focus {
+                self.tool = Tool::Select;
+            }
+            self.sys_seen_selection = Some(id);
+            self.sys_scroll_to = None;
+        }
+    }
+
 
     fn ui_filters_panel(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
@@ -705,10 +734,7 @@ impl App {
                 .collect(),
             None => Vec::new(),
         };
-        egui::Frame::NONE
-            .fill(theme::BG_DEEP)
-            .stroke(Stroke::new(1.0, theme::BORDER))
-            .corner_radius(theme::RADIUS_MD)
+        theme::card_frame()
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -720,9 +746,8 @@ impl App {
                             .color(theme::TEXT_DIM),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let active_count = self.filter_systems.len()
-                            + usize::from(self.only_visible)
-                            + usize::from(self.depth_limit > 0);
+                        let active_count =
+                            self.filter_systems.len() + usize::from(self.only_visible);
                         if active_count > 0
                             && ui
                                 .add(
@@ -743,7 +768,6 @@ impl App {
                         {
                             self.filter_systems.clear();
                             self.only_visible = false;
-                            self.depth_limit = 0;
                             self.search_dirty = true;
                         }
                     });
@@ -756,12 +780,13 @@ impl App {
                         let btn = egui::Button::new(
                             RichText::new(name)
                                 .size(theme::FONT_MICRO)
-                                .color(if sel { theme::ACCENT_SOFT } else { theme::TEXT_DIM }),
+                                .strong()
+                                .color(if sel { theme::ON_ACCENT } else { theme::TEXT_DIM }),
                         )
-                        .fill(if sel { theme::ACCENT_DARK } else { theme::BG_CARD })
+                        .fill(if sel { theme::ACCENT } else { theme::BG_CARD })
                         .stroke(Stroke::new(
-                            1.0,
-                            if sel { theme::ACCENT } else { theme::BORDER },
+                            theme::BORDER_W,
+                            if sel { theme::OUTLINE } else { theme::BORDER_STRONG },
                         ))
                         .corner_radius(theme::RADIUS_SM)
                         .min_size(Vec2::new(0.0, 24.0));
@@ -776,49 +801,20 @@ impl App {
                     }
                 });
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .checkbox(
-                            &mut self.only_visible,
-                            RichText::new(tr(
-                                lang,
-                                "Only visible structures",
-                                "Chỉ cấu trúc đang hiện",
-                            ))
-                            .size(theme::FONT_META),
-                        )
-                        .changed()
-                    {
-                        self.search_dirty = true;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let current = depth_label(lang, self.depth_limit);
-                        egui::ComboBox::from_id_salt("depth_select")
-                            .width(136.0)
-                            .selected_text(
-                                RichText::new(format!(
-                                    "{}: {}",
-                                    tr(lang, "Depth", "Độ sâu"),
-                                    current
-                                ))
-                                .size(theme::FONT_META),
-                            )
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.depth_limit,
-                                    0,
-                                    depth_label(lang, 0),
-                                );
-                                for d in 1..=5usize {
-                                    ui.selectable_value(
-                                        &mut self.depth_limit,
-                                        d,
-                                        depth_label(lang, d),
-                                    );
-                                }
-                            });
-                    });
-                });
+                if ui
+                    .checkbox(
+                        &mut self.only_visible,
+                        RichText::new(tr(
+                            lang,
+                            "Only visible structures",
+                            "Chỉ cấu trúc đang hiện",
+                        ))
+                        .size(theme::FONT_META),
+                    )
+                    .changed()
+                {
+                    self.search_dirty = true;
+                }
             });
     }
 
@@ -909,7 +905,13 @@ impl App {
                         painter.rect_filled(
                             rect,
                             egui::CornerRadius::same(theme::RADIUS_SM),
-                            theme::ACCENT_DARK,
+                            theme::ACCENT,
+                        );
+                        painter.rect_stroke(
+                            rect,
+                            egui::CornerRadius::same(theme::RADIUS_SM),
+                            Stroke::new(theme::BORDER_W, theme::OUTLINE),
+                            egui::StrokeKind::Inside,
                         );
                     } else if row_hovered {
                         painter.rect_filled(
@@ -926,7 +928,7 @@ impl App {
                         );
                         child.spacing_mut().item_spacing.y = 1.0;
                         let base_color = if selected {
-                            theme::ACCENT_SOFT
+                            theme::ON_ACCENT
                         } else if !visible {
                             theme::TEXT_DIM
                         } else {
@@ -938,7 +940,7 @@ impl App {
                             FontId::new(theme::FONT_BODY, FontFamily::Proportional)
                         };
                         let match_color = if selected {
-                            theme::TEXT
+                            theme::ACCENT_DARK
                         } else {
                             theme::ACCENT_SOFT
                         };
@@ -966,7 +968,11 @@ impl App {
                             egui::Label::new(
                                 RichText::new(sub)
                                     .size(theme::FONT_MICRO)
-                                    .color(theme::TEXT_FAINT),
+                                    .color(if selected {
+                                        theme::ON_ACCENT
+                                    } else {
+                                        theme::TEXT_FAINT
+                                    }),
                             )
                             .truncate(),
                         );
@@ -1128,18 +1134,6 @@ fn level_name(lang: Lang, level: u8) -> &'static str {
         3 => tr(lang, "Standard", "Tiêu chuẩn"),
         4 => tr(lang, "Detailed", "Chi tiết"),
         _ => tr(lang, "Full", "Đầy đủ"),
-    }
-}
-
-fn depth_label(lang: Lang, depth: usize) -> String {
-    if depth == 0 {
-        tr(lang, "Full tree", "Toàn bộ cây").to_owned()
-    } else if lang == Lang::Vi {
-        format!("{depth} cấp")
-    } else if depth == 1 {
-        "1 level".to_owned()
-    } else {
-        format!("{depth} levels")
     }
 }
 

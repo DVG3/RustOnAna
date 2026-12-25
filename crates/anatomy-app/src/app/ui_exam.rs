@@ -100,7 +100,7 @@ fn confirm_buttons(
                     RichText::new(ok_label)
                         .strong()
                         .family(theme::semibold_family())
-                        .color(theme::ERR_COLOR),
+                        .color(theme::ON_ACCENT),
                 )
             } else {
                 theme::primary_button(
@@ -229,7 +229,7 @@ impl App {
                             RichText::new(tr(lang, "Delete", "Xoá"))
                                 .strong()
                                 .family(theme::semibold_family())
-                                .color(theme::ERR_COLOR),
+                                .color(theme::ON_ACCENT),
                         ))
                         .clicked()
                     {

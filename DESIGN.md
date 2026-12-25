@@ -1,8 +1,10 @@
 # RustOnAna Design System
 
-**Direction: quiet clinical instrument.** The anatomy specimen is the hero; the chrome recedes.
-Surfaces are cool graphite, text is neutral bone-white, and one teal accent behaves like a single
-lit signal. Every token lives in `crates/anatomy-app/src/theme.rs`; every icon is painted by
+**Direction: dark-pastel neo-brutalism.** Ink surfaces, square corners, thick ink outlines and hard
+unblurred offset shadows. Pastel blocks (lavender, mint, rose, butter, powder blue) carry active,
+selected and primary-action states, with ink text on top of pastel. The anatomy specimen stays the
+hero in the viewport; the chrome is loud but flat and geometric.
+Every token lives in `crates/anatomy-app/src/theme.rs`; every icon is painted by
 `crates/anatomy-app/src/icons.rs`.
 
 Read this before changing UI code. If a new visual need is not covered here, extend the tokens
@@ -16,84 +18,97 @@ and helpers instead of adding one-off colors or sizes.
 
 | Token | Hex / value | Use |
 |---|---|---|
-| `BG_DEEP` | `#0A0D10` | 3D viewport, recessed tracks, TextEdit interiors |
-| `BG_PANEL` | `#101418` | Side panels, top bar, modal surface |
-| `BG_CARD` | `#171C22` | Raised controls, context blocks, tags, filtered sections |
-| `BG_HOVER` | `#202832` | Hover fill for rows, buttons, menus |
-| `BORDER` | `#26303A` | Functional separators and resting control outlines |
-| `BORDER_STRONG` | `#34414E` | Hover outlines, help/chip borders, emphasized boxes |
+| `BG_DEEP` | `#0D0C12` | 3D viewport, recessed tracks, TextEdit interiors |
+| `BG_PANEL` | `#16151D` | Side panels, top bar, modal surface |
+| `BG_CARD` | `#211F2C` | Raised controls, context blocks, tags, filtered sections |
+| `BG_HOVER` | `#2E2A3D` | Hover fill for rows, buttons, menus |
+| `BORDER` | `#4A4363` | Functional 1 px separators |
+| `BORDER_STRONG` | `#6B6388` | Hover / resting control outlines (2 px) |
+| `OUTLINE` | `#060509` | Thick 2 px outlines and hard offset shadows |
 
 ### Text
 
 | Token | Hex | Use |
 |---|---|---|
-| `TEXT` | `#E6EDF2` | Primary labels, titles, values |
-| `TEXT_DIM` | `#93A1AD` | Secondary copy, descriptions, metadata |
-| `TEXT_FAINT` | `#707C88` | Counts, placeholder copy, disabled state |
+| `TEXT` | `#F1EEE8` | Primary labels, titles, values |
+| `TEXT_DIM` | `#B7B0C6` | Secondary copy, descriptions, metadata |
+| `TEXT_FAINT` | `#8C85A0` | Counts, placeholder copy, disabled state |
 
-### Accent and semantics
+### Accent and semantics (pastel blocks)
 
 | Token | Hex | Meaning |
 |---|---|---|
-| `ACCENT` | `#4CC9C0` | Primary action fill, active indicators, focus |
-| `ACCENT_SOFT` | `#A6E8E2` | Text on dark accent surfaces, matched search term, selected title |
-| `ACCENT_DARK` | `#10302E` | Active tool/tab fill, selected row, selected toggle |
-| `ON_ACCENT` | `#051D1C` | Text/icons sitting on an `ACCENT` fill |
-| `INFO_COLOR` | `#77A9D6` | System tags, Wikipedia link, informational timer fill |
-| `VARIANT_COLOR` | `#A0ACD6` | Variant structure labels/tags |
-| `OK_COLOR` | `#5ECF9E` | Correct answer, success feedback |
-| `ERR_COLOR` | `#F07878` | Incorrect answer, danger text |
-| `ERR_BG` / `ERR_BORDER` | `#2E181C` / `#78323A` | Danger button fill/border |
+| `ACCENT` | `#C3B1E1` | Lavender: primary action fill, active/selected block fill, focus |
+| `ACCENT_SOFT` | `#E2D8F5` | Pale lavender text accent on dark surfaces (never on pastel) |
+| `ACCENT_DARK` | `#443A5E` | Deep lavender: text selection behind light text |
+| `ON_ACCENT` | `#0B0A10` | Ink text/icons sitting on a pastel fill |
+| `FOCUS_COLOR` | `#EFE0A2` | Butter: warnings/highlights |
+| `INFO_COLOR` | `#A9C7EE` | Powder blue: system tags, Wikipedia link, informational timer fill |
+| `VARIANT_COLOR` | `#EFE0A2` | Butter: variant structure labels/tags |
+| `OK_COLOR` | `#A8D8C0` | Mint: correct answer, success feedback |
+| `ERR_COLOR` | `#E3A8BC` | Dusty rose: incorrect answer, danger text |
+| `ERR_BG` / `ERR_BORDER` | `#E3A8BC` / `#060509` | Danger button fill/border (rose block, ink text) |
 
-Viewport overlays are separate tokens: `OVERLAY_BG` (`rgba(8,12,16,195)`), `OVERLAY_SOFT`,
-`OVERLAY_BORDER`, `OVERLAY_SHADOW`, `OVERLAY_RIM`, and `HELP_BG` (`rgba(12,17,22,242)`).
-Axis colors: `AXIS_X #E07A7A`, `AXIS_Y #6FCF97`, `AXIS_Z #6AA9E0`.
+Viewport overlays are separate tokens: `OVERLAY_BG` (`rgba(16,14,22,228)`), `OVERLAY_SOFT`,
+`OVERLAY_BORDER` (lavender `rgba(195,177,225,140)`), `OVERLAY_SHADOW`, `OVERLAY_RIM`, and
+`HELP_BG` (`rgba(18,16,24,248)`). Axis colors: `AXIS_X #E3A8BC`, `AXIS_Y #A8D8C0`,
+`AXIS_Z #A9C7EE`.
 
-### Accent is signal only
+### Pastel is a state block
 
-Use `ACCENT` / `ACCENT_DARK` / `ACCENT_SOFT` for:
+Use `ACCENT` fill with `ON_ACCENT` text/icons for:
 
 - the one primary action in a view (`theme::primary_button`),
-- active tool, active tab, selected row/toggle,
-- focus and matched search text,
-- selected structure highlight in the 3D scene.
+- active tool, active tab, selected row, selected toggle,
+- help/overlay active buttons.
 
-Do **not** use the accent for brand text, section headings, tree root labels, note headings,
-language toggles, or decorative borders. Those use neutral text/surfaces. Keep `OK_COLOR` and
-`ERR_COLOR` for outcomes only; never use them as decoration.
+Never put `TEXT`/`ACCENT_SOFT` on a pastel fill — pastel blocks always carry ink text. Do not use
+pastel accents as decorative headings or borders; they mark interactive state or outcome only.
+Keep `OK_COLOR` and `ERR_COLOR` for outcomes only.
 
 ---
 
 ## Typography
 
-System faces: Segoe UI regular + semibold on Windows (DejaVu Sans fallback on Linux).
-Semibold is a real custom font family, exposed through `theme::semibold_family()` /
+System faces: Segoe UI regular + semibold, plus Segoe UI Black (`seguibl.ttf`) exposed as the
+heavy display family (`theme::display_family()` / `theme::display_font()`); DejaVu fallbacks on
+Linux. Semibold is a real custom font family, exposed through `theme::semibold_family()` /
 `theme::semibold_font()`. `RichText::strong()` alone only strengthens color in egui, so headings,
-titles, buttons, and labels that need weight must call `.strong().family(theme::semibold_family())`.
+titles, buttons, and labels that need weight must call `.strong().family(theme::semibold_family())`
+(display titles use `display_family()`).
 
 | Token | Size | Use |
 |---|---|---|
 | `FONT_MICRO` | 11 px | Metadata, counts, section labels, tags, captions (minimum size) |
-| `FONT_META` | 12 px | Secondary copy, descriptions, compact buttons |
-| `FONT_BODY` | 13.5 px | Body copy, standard controls, dialog text, primary buttons |
-| `FONT_TITLE` | 17 px | Panel/dialog titles, selected structure title |
-| `FONT_DISPLAY` | 21 px | Question prompt, score/hero emphasis |
-| `FONT_HERO` | 32 px | Splash and result percentage only |
+| `FONT_META` | 12.5 px | Secondary copy, descriptions, compact buttons |
+| `FONT_BODY` | 14 px | Body copy, standard controls, dialog text, primary buttons |
+| `FONT_TITLE` | 18 px | Panel/dialog titles, top-bar wordmark, selected structure title |
+| `FONT_DISPLAY` | 22 px | Question prompt, score/hero emphasis |
+| `FONT_HERO` | 36 px | Splash and result percentage only |
 
-Use `FontFamily::Monospace` only for data: tree counts, coordinates, tabular numbers. Never use
-Unicode/emoji glyphs as icons; add a painted icon to `icons.rs` instead.
+Section labels (`theme::section_label`) are uppercase tracked monospace. Use
+`FontFamily::Monospace` only for data: counts, coordinates, tabular numbers, tracked labels. Never
+use Unicode/emoji glyphs as icons; add a painted icon to `icons.rs` instead.
 
 ---
 
 ## Shape, spacing, motion
 
-- Radii: `RADIUS_SM = 4`, `RADIUS_MD = 6`, `RADIUS_LG = 8`. Controls use 4–6 px; modals/tracks 6–8 px.
-  Avoid rounded pill shapes except true status tags; avoid new radii.
-- Spacing rhythm: 2, 4, 6, 8, 10, 12, 16, 24 px. Panels use inner margin `12` horizontal,
-  `10` vertical; top bar `12` horizontal, `8` vertical.
-- Comfortable control heights: 24 px compact chips, 28 px icon/toggle/tool buttons, 32 px primary
-  buttons, 28 px tree rows.
-- No decorative gradients, glow, glass, or animated chrome. The scene is the only visual effect.
+- Radii: `RADIUS_SM = RADIUS_MD = RADIUS_LG = 0` — square corners everywhere.
+- Outlines: `BORDER_W = 2` px ink (`OUTLINE`) on panels, cards and interactive controls; 1 px
+  `BORDER` only for functional separators.
+- Hard shadows: `theme::hard_shadow(dx, dy)` (blur 0, spread 0, ink) on cards, modals, the top-bar
+  wordmark and painted active controls. No blurred shadows.
+- Spacing rhythm: 2, 4, 6, 8, 10, 12, 16, 24 px. Panels use inner margin `14` horizontal,
+  `10` vertical; top bar `14` horizontal, `8` vertical.
+- Comfortable control heights: 26 px compact chips, 28 px icon/toggle/tool buttons, 34 px primary
+  buttons, 28 px tree rows. Painted active controls cast a 2 px hard shadow.
+- No gradients, glass, or animated chrome. The scene is the only visual effect; the sole exception
+  is the **Select highlight** in the viewport (pulsing cyan-white x-ray glow on the selected
+  structure, see below). Do not add glow or gradients to UI chrome.
+- **Motion budget:** only the selection highlight pulse animates (1.2 s sine at ~30 fps while a
+  glow target exists). It runs in the fullscreen post pass over cached scene textures, so pulse
+  frames never re-run geometry. Everything else is static.
 
 ---
 
@@ -101,21 +116,37 @@ Unicode/emoji glyphs as icons; add a painted icon to `icons.rs` instead.
 
 | Helper | Pattern |
 |---|---|
-| `primary_button` | Filled `ACCENT`, `ON_ACCENT` text, `RADIUS_MD`, min height 32. One per view. |
-| `danger_button` | `ERR_BG` fill, `ERR_BORDER` stroke, `ERR_COLOR` label. |
-| `icon_button` | Square click target; transparent at rest, `BG_HOVER` hover, `ACCENT_DARK` active. |
-| `tool_button` | Icon + optional label inside a recessed `segmented_frame` track. |
-| `segment_button` | Text-only tab/choice inside a track. |
-| `ghost_button` | Text + optional icon, no resting chrome. |
-| `toggle_button` | Compact icon + label state toggle (`BG_CARD` → `ACCENT_DARK`). |
-| `tag` / `tag_button` | Small non-interactive/clickable label with `FONT_MICRO`. |
-| `dialog_header` | Dialog title + right-aligned close icon + separator. |
-| `section_label` | Micro, tracked, semibold `TEXT_DIM` section heading. |
-| `segmented_frame` | Recessed track frame used around segment/tool groups. |
+| `primary_button` | Filled `ACCENT`, `ON_ACCENT` text, 2 px ink outline, min height 34. One per view. |
+| `danger_button` | Rose (`ERR_BG`) fill, 2 px ink outline, `ON_ACCENT` label. |
+| `icon_button` | Square click target; transparent at rest, `BG_HOVER` hover, `ACCENT` block + ink icon + hard shadow active. |
+| `tool_button` | Icon + optional label inside a `track_frame` track; active = `ACCENT` block, ink icon/label. |
+| `segment_button` | Text-only tab/choice inside a track; active = `ACCENT` block + ink text. |
+| `ghost_button` | Text + optional icon, no resting chrome; active = `ACCENT` block + ink text. |
+| `toggle_button` | Compact icon + label state toggle (`BG_CARD` → `ACCENT` block). |
+| `tag` / `tag_button` | Small non-interactive/clickable label with `FONT_MICRO`, 2 px ink outline. |
+| `dialog_header` | Display title + right-aligned close icon + separator. |
+| `section_label` | Micro, uppercase, tracked monospace `TEXT_DIM` section heading. |
+| `track_frame` / `segmented_frame` | Recessed `BG_DEEP` track with 2 px `BORDER_STRONG` outline. |
+| `card_frame` | `BG_CARD` block with 2 px ink outline and 4 px hard shadow. |
 
 Reuse these instead of recreating buttons with inline fills/strokes. Widget states are defined
-once in `theme::setup`: inactive → `BG_CARD/BORDER`; hover → `BG_HOVER/BORDER_STRONG/TEXT`;
-active → `ACCENT_DARK/ACCENT/ACCENT_SOFT`; disabled → `TEXT_FAINT`.
+once in `theme::setup` and `theme::paint_brutal`: inactive → `BG_CARD` + 2 px ink outline + 3 px
+hard shadow; hover → `BG_HOVER` + `ACCENT` outline + 4 px hard shadow; pressed → content shifts
+`+2,+2` px (`theme::press_offset`) and shadow collapses to 0; active → `ACCENT` fill + `ON_ACCENT`
+text/icon + ink outline; disabled → dim fill, `TEXT_FAINT` text, no shadow.
+
+### Top bar & structure chooser
+
+- Top bar, left to right: wordmark, study/exam switch, tool track (`Select, Knife, Fade, Isolate,
+  Landmark`; exam restricts to tools allowed by the exam), then right-aligned language, more menu,
+  inspector toggle and primary exam/back action.
+- Left panel uses a two-pane taxonomy chooser in study mode:
+  - **Pane 1** — system root buttons and, in Levels tab, the existing detail-level controls.
+  - **Pane 2** — virtualized list of structures belonging to the active root system. Opens when a
+    system is chosen, or automatically when selection comes from the viewport/search; clicking a
+    row selects it and focuses the camera. Collapses automatically below ~220 px of remaining width.
+  - **Search** replaces pane 1 with flat results (name + system subline); clearing search returns
+    to the chooser. The Levels tab keeps its original layout, and the exam picker stays nested.
 
 ### Dialogs
 
@@ -137,6 +168,32 @@ active → `ACCENT_DARK/ACCENT/ACCENT_SOFT`; disabled → `TEXT_FAINT`.
 - Help (`?`) toggles a bilingual controls panel; Escape closes it.
 - Scene resets (`Show all`, exam start/next/wrong-review) use `reset_scene`: all anatomy visible,
   helper overlays/fascia/reference nodes hidden, clean selection/hover/fade/isolate.
+
+### Select highlight
+
+- **Purpose:** make the selected structure unmistakably readable even when buried behind other
+  anatomy (Minecraft-style glowing / x-ray), while keeping the normal cyan selection tint. There
+  is **no separate highlight mode, button, or shortcut** — it is part of normal Select.
+- **When it glows (`App::highlight_target` in `ui_viewport.rs`):**
+  - **Study:** the selected structure automatically glows whenever the Select tool is active.
+    Switching to Knife/Fade/Isolate/Landmark leaves only the plain cyan tint; clearing the
+    selection or hiding the selected structure stops the glow and redraws the scene clean.
+  - **Exam:** no glow while answering. In feedback after a structure question, the **correct
+    answer** glows (including wrong answers and timeouts) so the student can see what they should
+    have picked; their own pick keeps the plain cyan selection tint. Landmark questions do not
+    glow.
+- **Look:** cyan-white glow — white-hot outline core, cool cyan outer halo, and a faint
+  see-through fill over the whole projected silhouette. Colors live in `anatomy-render`'s
+  `post.wgsl` (`highlight_glow`), not in `theme.rs`; they must stay in the cyan-white family to
+  harmonise with the selection tint.
+- **Pulse:** smooth sine, ~1.2 s full cycle, dim phase still clearly visible (`theme`-free formula
+  `highlight_pulse` in `ui_viewport.rs`). Repaint is requested at ~33 ms while a glow target is
+  visible; otherwise the app returns to render-on-demand.
+- **Rendering:** a depth-independent silhouette mask pass (`vs_mask`/`fs_mask` in `shaders.wgsl`,
+  `R8Unorm` texture in `Target`) rasterises only the highlighted structure; the post pass samples
+  it with `textureLoad` rings to build outline and halo. Scene changes (camera, visibility,
+  selection, glow target on/off, size) rebuild the scene + mask; pulse-only frames rewrite globals
+  and rerun only the post pass.
 
 ---
 

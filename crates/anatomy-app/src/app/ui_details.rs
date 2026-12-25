@@ -331,9 +331,7 @@ fn ui_details_empty(ui: &mut egui::Ui, lang: anatomy_core::Lang) {
         );
     });
     ui.add_space(20.0);
-    egui::Frame::NONE
-        .fill(theme::BG_CARD)
-        .corner_radius(theme::RADIUS_MD)
+    theme::card_frame()
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

@@ -18,6 +18,7 @@ struct Globals {
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
 @group(1) @binding(2) var depth_tex: texture_depth_2d;
 @group(1) @binding(3) var lin_sampler: sampler;
+@group(1) @binding(4) var highlight_tex: texture_2d<f32>;
 
 struct VsOut {
   @builtin(position) clip: vec4<f32>,
@@ -50,6 +51,52 @@ fn decode_normal(v: vec3<f32>) -> vec3<f32> {
   let n = v * 2.0 - 1.0;
   let len2 = dot(n, n);
   return n * inverseSqrt(max(len2, 1e-6));
+}
+
+fn mask_at(c: vec2<i32>, max_c: vec2<i32>) -> f32 {
+  return textureLoad(highlight_tex, clamp(c, vec2<i32>(0), max_c), 0).r;
+}
+
+// Average silhouette coverage over two Chebyshev-radius rings (8 taps each),
+// giving a soft 2-px outline band starting at `r0`.
+fn mask_ring(c0: vec2<i32>, max_c: vec2<i32>, r0: i32) -> f32 {
+  var sum = 0.0;
+  for (var k = 0; k < 2; k = k + 1) {
+    let r = r0 + k;
+    sum += mask_at(c0 + vec2<i32>(r, 0), max_c);
+    sum += mask_at(c0 + vec2<i32>(-r, 0), max_c);
+    sum += mask_at(c0 + vec2<i32>(0, r), max_c);
+    sum += mask_at(c0 + vec2<i32>(0, -r), max_c);
+    sum += mask_at(c0 + vec2<i32>(r, r), max_c);
+    sum += mask_at(c0 + vec2<i32>(-r, r), max_c);
+    sum += mask_at(c0 + vec2<i32>(r, -r), max_c);
+    sum += mask_at(c0 + vec2<i32>(-r, -r), max_c);
+  }
+  return sum / 16.0;
+}
+
+// Highlight mode: pulsing cyan-white x-ray glow around and over the selected
+// structure. The mask is depth-independent, so the glow is visible through any
+// occluding structure. Pulse comes from globals.render_params.w (0 = off).
+fn highlight_glow(col_in: vec3<f32>, c0: vec2<i32>, max_c: vec2<i32>) -> vec3<f32> {
+  let pulse = clamp(globals.render_params.w, 0.0, 1.0);
+  if (pulse <= 0.0005) {
+    return col_in;
+  }
+  let m0 = mask_at(c0, max_c);
+  let open = 1.0 - m0;
+  let inner = clamp(mask_ring(c0, max_c, 1) * 2.4, 0.0, 1.0) * open;
+  let outer = clamp(mask_ring(c0, max_c, 3) * 2.8, 0.0, 1.0) * open;
+  let cyan = vec3<f32>(0.24, 0.78, 1.0);
+  let hot = vec3<f32>(0.94, 0.99, 1.0);
+  var col = col_in;
+  // Faint see-through fill over the projected silhouette.
+  col = mix(col, cyan, m0 * (0.06 + 0.16 * pulse));
+  // Soft outer halo.
+  col += cyan * outer * (0.10 + 0.32 * pulse);
+  // Bright outline core.
+  col = mix(col, hot, inner * (0.42 + 0.58 * pulse));
+  return col;
 }
 
 @fragment
@@ -97,6 +144,7 @@ fn fs_post(in: VsOut) -> @location(0) vec4<f32> {
     let center_bg = vec3<f32>(0.056, 0.068, 0.094);
     let edge_bg = vec3<f32>(0.018, 0.022, 0.032);
     col = mix(center_bg, edge_bg, smoothstep(0.0, 1.25, r2));
+    col = highlight_glow(col, c0, max_c);
     return vec4<f32>(col, 1.0);
   }
 
@@ -175,5 +223,6 @@ fn fs_post(in: VsOut) -> @location(0) vec4<f32> {
   let ink = vec3<f32>(0.010, 0.013, 0.020);
   col = mix(col, ink, clamp(edge * 0.62 * contour_strength, 0.0, 0.92));
 
+  col = highlight_glow(col, c0, max_c);
   return vec4<f32>(col, 1.0);
 }

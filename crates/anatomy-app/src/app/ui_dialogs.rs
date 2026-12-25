@@ -91,9 +91,7 @@ impl App {
             }
 
             if !model_name.is_empty() {
-                egui::Frame::NONE
-                    .fill(theme::BG_CARD)
-                    .corner_radius(theme::RADIUS_MD)
+                theme::card_frame()
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
                         ui.label(
@@ -219,7 +217,7 @@ impl App {
                         RichText::new(tr(lang, "Delete landmark", "Xoá điểm mốc"))
                             .strong()
                             .family(theme::semibold_family())
-                            .color(theme::ERR_COLOR),
+                            .color(theme::ON_ACCENT),
                     );
                     if ui.add(del).clicked() {
                         res = Res::Delete;

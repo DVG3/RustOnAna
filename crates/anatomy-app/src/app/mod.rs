@@ -251,9 +251,12 @@ pub struct App {
 
     // ---- sidebar state -------------------------------------------------
     pub nav_mode: NavMode,
-    pub tree_expanded: HashSet<u32>,
-    /// 0 = full hierarchy, N = flatten deeper nodes under folders at depth N.
-    pub depth_limit: usize,
+    /// Root node whose structures are open in the second chooser pane.
+    pub active_system: Option<u32>,
+    /// Structure to reveal in the system pane on the next render.
+    pub sys_scroll_to: Option<u32>,
+    /// Selection already reflected in the chooser panes.
+    pub sys_seen_selection: Option<u32>,
     pub search_query: String,
     pub search_results: Vec<SearchHit>,
     pub search_dirty: bool,
@@ -343,8 +346,9 @@ impl App {
             scene: SceneState::new(0),
             tool: Tool::Select,
             nav_mode,
-            tree_expanded: HashSet::new(),
-            depth_limit: 0,
+            active_system: None,
+            sys_scroll_to: None,
+            sys_seen_selection: None,
             search_query: String::new(),
             search_results: Vec::new(),
             search_dirty: true,
@@ -642,7 +646,9 @@ impl App {
         let n = loaded.anatomy().structures.len();
         self.scene = SceneState::new(n);
         apply_default_visibility(loaded.anatomy(), &mut self.scene);
-        self.tree_expanded = loaded.anatomy().roots.iter().copied().collect();
+        self.active_system = None;
+        self.sys_scroll_to = None;
+        self.sys_seen_selection = None;
         self.spec_expanded = tree::expand_all(loaded.anatomy());
         self.search_dirty = true;
         self.last_hover_pick = None;
@@ -872,23 +878,10 @@ impl App {
             .exam
             .as_ref()
             .and_then(|e| e.session.chosen_point);
-        let target_hint = self
-            .exam
-            .as_ref()
-            .and_then(|e| match e.session.current() {
-                Some(crate::exam::Question::Structure { target }) => Some(*target),
-                _ => None,
-            });
         let Some(exam) = self.exam.as_mut() else {
             return;
         };
-        let correct = exam.session.submit(data.anatomy(), selected, point, timed_out);
-        if !correct {
-            if let Some(target) = target_hint {
-                // Show the correct structure with the hover glow during feedback.
-                self.scene.set_hovered(Some(target));
-            }
-        }
+        exam.session.submit(data.anatomy(), selected, point, timed_out);
     }
 
     pub fn advance_question(&mut self) {
@@ -1292,6 +1285,21 @@ impl eframe::App for App {
             self.inspector_open = self.scene.selected.is_some();
         }
 
+        // Follow the selection in the structure chooser: selecting in the
+        // viewport or from search opens the structure's system in the second
+        // pane and scrolls its row into view.
+        if self.exam.is_none() && self.scene.selected != self.sys_seen_selection {
+            self.sys_seen_selection = self.scene.selected;
+            if let (Some(data), Some(sel)) = (self.data.as_ref(), self.scene.selected) {
+                if let Some(s) = data.anatomy().structures.get(sel as usize) {
+                    if let Some(root) = tree::root_of_node(data.anatomy(), s.node) {
+                        self.active_system = Some(root);
+                        self.sys_scroll_to = Some(sel);
+                    }
+                }
+            }
+        }
+
         let style = ctx.global_style();
         let avail_w = ui.available_width();
         let compact = avail_w < 1080.0;
@@ -1310,7 +1318,7 @@ impl eframe::App for App {
             .show(ui, |ui| self.ui_topbar(ui));
 
         let left_frame = theme::panel_frame(&style);
-        egui::Panel::left("left_panel")
+        let left_resp = egui::Panel::left("left_panel")
             .resizable(true)
             .default_size(side_default)
             .min_size(side_min)
@@ -1323,11 +1331,37 @@ impl eframe::App for App {
                     self.ui_sidebar(ui);
                 }
             });
+        let left_w = left_resp.response.rect.width();
 
         let show_inspector =
             self.exam.is_none() && self.inspector_open && avail_w - side_default > 220.0;
+        let right_default = if avail_w < 1240.0 { 280.0 } else { 320.0 };
+
+        // Second chooser pane: all structures of the active system. Width is
+        // clamped so the viewport keeps a usable strip; on narrow windows the
+        // pane auto-collapses (active_system is kept and reopens when wider).
+        let show_sys_pane = self.exam.is_none()
+            && self.nav_mode == NavMode::Tree
+            && self.active_system.is_some()
+            && self.search_query.trim().is_empty();
+        if show_sys_pane {
+            let remaining = avail_w - left_w;
+            let right_reserve = if show_inspector { right_default } else { 0.0 };
+            let sys_max = remaining - right_reserve - 300.0;
+            if sys_max >= 220.0 {
+                let sys_default = 320.0_f32.min(sys_max);
+                let sys_frame = theme::panel_frame(&style);
+                egui::Panel::left("system_panel")
+                    .resizable(true)
+                    .default_size(sys_default)
+                    .min_size(220.0)
+                    .max_size(sys_max)
+                    .frame(sys_frame)
+                    .show(ui, |ui| self.ui_system_structures_panel(ui));
+            }
+        }
+
         if show_inspector {
-            let right_default = if avail_w < 1240.0 { 280.0 } else { 320.0 };
             let right_frame = theme::panel_frame(&style);
             egui::Panel::right("right_panel")
                 .resizable(true)
@@ -1399,8 +1433,8 @@ impl App {
                     ui.label(
                         RichText::new("RustOnAna")
                             .size(theme::FONT_HERO)
-                            .strong().family(theme::semibold_family())
-                            .family(theme::semibold_family())
+                            .strong()
+                            .family(theme::display_family())
                             .color(theme::ACCENT),
                     );
                     ui.label(

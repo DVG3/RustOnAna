@@ -192,11 +192,20 @@ fn walk(
     }
 }
 
-/// Expand all ancestors of `node` so it becomes visible in the tree.
-pub fn expand_ancestors(anatomy: &Anatomy, node: u32, expanded: &mut HashSet<u32>) {
-    for n in anatomy.node_path(node) {
-        expanded.insert(n);
+/// Every structure inside a top-level root's subtree, in tree order.
+/// Returns an empty list when `root` is not one of `anatomy.roots`.
+pub fn root_structure_ids(anatomy: &Anatomy, root: u32) -> Vec<u32> {
+    if !anatomy.roots.contains(&root) {
+        return Vec::new();
     }
+    let mut ids = Vec::new();
+    anatomy.structures_in_node(root, &mut ids);
+    ids
+}
+
+/// Top-level root ancestor of `node` (first step of its root-to-node path).
+pub fn root_of_node(anatomy: &Anatomy, node: u32) -> Option<u32> {
+    anatomy.node_path(node).into_iter().next()
 }
 
 pub fn expand_all(anatomy: &Anatomy) -> HashSet<u32> {
@@ -367,12 +376,23 @@ mod tests {
     }
 
     #[test]
-    fn expand_ancestors_walks_parents() {
+    fn root_structure_ids_lists_subtree_in_tree_order() {
         let a = anatomy();
-        let mut expanded = HashSet::new();
-        expand_ancestors(&a, 2, &mut expanded);
-        // node_path collects parent links; node 2's parent is 0.
-        assert!(expanded.contains(&0));
+        assert_eq!(root_structure_ids(&a, 0), vec![0, 1, 2]);
+        assert_eq!(root_structure_ids(&a, 1), vec![3]);
+        // Non-root nodes and unknown ids yield nothing.
+        assert!(root_structure_ids(&a, 2).is_empty());
+        assert!(root_structure_ids(&a, 99).is_empty());
+    }
+
+    #[test]
+    fn root_of_node_returns_top_level_ancestor() {
+        let a = anatomy();
+        assert_eq!(root_of_node(&a, 0), Some(0));
+        assert_eq!(root_of_node(&a, 2), Some(0));
+        assert_eq!(root_of_node(&a, 3), Some(0));
+        assert_eq!(root_of_node(&a, 1), Some(1));
+        assert_eq!(root_of_node(&a, 99), None);
     }
 
     #[test]

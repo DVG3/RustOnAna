@@ -1,4 +1,5 @@
 /target
+/.codegraph
 /assets/raw
 /assets/packs
 /vendor

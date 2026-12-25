@@ -189,10 +189,7 @@ impl App {
                                 .wrap(),
                             );
                             ui.add_space(8.0);
-                            egui::Frame::NONE
-                                .fill(theme::BG_CARD)
-                                .stroke(Stroke::new(1.0, theme::BORDER))
-                                .corner_radius(theme::RADIUS_MD)
+                            theme::card_frame()
                                 .inner_margin(egui::Margin::same(10))
                                 .show(ui, |ui| {
                                     match selected {
@@ -266,10 +263,7 @@ impl App {
                                 .wrap(),
                             );
                             ui.add_space(8.0);
-                            egui::Frame::NONE
-                                .fill(theme::BG_CARD)
-                                .stroke(Stroke::new(1.0, theme::BORDER))
-                                .corner_radius(theme::RADIUS_MD)
+                            theme::card_frame()
                                 .inner_margin(egui::Margin::same(10))
                                 .show(ui, |ui| {
                                     if s.chosen_point.is_some() {
@@ -343,10 +337,8 @@ impl App {
                     } else {
                         (tr(lang, "Incorrect", "Chưa đúng"), theme::ERR_COLOR)
                     };
-                    egui::Frame::NONE
-                        .fill(theme::BG_CARD)
-                        .stroke(Stroke::new(1.5, color))
-                        .corner_radius(theme::RADIUS_MD)
+                    theme::card_frame()
+                        .stroke(Stroke::new(theme::BORDER_W, color))
                         .inner_margin(egui::Margin::same(14))
                         .show(ui, |ui| {
                             ui.label(RichText::new(title).size(theme::FONT_DISPLAY).strong().family(theme::semibold_family()).color(color));
@@ -392,10 +384,7 @@ impl App {
                     } else {
                         0.0
                     };
-                    egui::Frame::NONE
-                        .fill(theme::BG_CARD)
-                        .stroke(Stroke::new(1.0, theme::BORDER))
-                        .corner_radius(theme::RADIUS_MD)
+                    theme::card_frame()
                         .inner_margin(egui::Margin::same(14))
                         .show(ui, |ui| {
                             ui.label(
@@ -603,10 +592,7 @@ fn wrong_card(
     n: usize,
     res: &QResult,
 ) {
-    egui::Frame::NONE
-        .fill(theme::BG_CARD)
-        .stroke(Stroke::new(1.0, theme::BORDER))
-        .corner_radius(theme::RADIUS_SM)
+    theme::card_frame()
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {

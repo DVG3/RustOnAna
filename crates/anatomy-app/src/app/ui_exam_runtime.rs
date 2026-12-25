@@ -3,11 +3,11 @@
 
 use super::App;
 use crate::exam::{Phase, QResult, Question};
+use crate::icons::Icon;
 use crate::theme::{self, tr};
+use crate::tree;
 use anatomy_core::Lang;
-use eframe::egui::{
-    self, Align, Color32, Layout, RichText, ScrollArea, Stroke, Vec2,
-};
+use eframe::egui::{self, Align, Color32, Layout, RichText, ScrollArea, Stroke, Vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RtAct {
@@ -26,8 +26,18 @@ fn fmt_time(secs: f32) -> String {
 fn status_line(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new(label).size(theme::FONT_META).color(theme::TEXT_DIM));
-        ui.label(RichText::new(value).size(theme::FONT_META).strong().family(theme::semibold_family()).color(color));
+        ui.label(
+            RichText::new(label)
+                .size(theme::FONT_META)
+                .color(theme::TEXT_DIM),
+        );
+        ui.label(
+            RichText::new(value)
+                .size(theme::FONT_META)
+                .strong()
+                .family(theme::semibold_family())
+                .color(color),
+        );
     });
 }
 
@@ -315,8 +325,8 @@ impl App {
                         egui::Label::new(
                             RichText::new(tr(
                                 lang,
-                                "Knife (K): while answering a structure question you may hide a blocking structure with the Knife tool (Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo). The model resets when you move to the next question.",
-                                "Dao mổ (K): khi đang trả lời câu hỏi cấu trúc, bạn có thể dùng Dao mổ để ẩn cấu trúc che khuất (Ctrl+Z hoàn tác, Ctrl+Y / Ctrl+Shift+Z làm lại). Model sẽ được đặt lại khi chuyển sang câu tiếp theo.",
+                                "Use the Systems list below to show / hide a whole system. Knife (K): while answering you may hide a blocking structure (Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo). The model resets on the next question.",
+                                "Dùng danh sách Hệ cơ quan bên dưới để hiện / ẩn cả hệ. Dao mổ (K): khi trả lời, bạn có thể ẩn cấu trúc che khuất (Ctrl+Z hoàn tác, Ctrl+Y / Ctrl+Shift+Z làm lại). Model được đặt lại ở câu tiếp theo.",
                             ))
                             .size(theme::FONT_MICRO)
                             .color(theme::TEXT_DIM),
@@ -376,6 +386,19 @@ impl App {
                             .wrap(),
                         );
                     }
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr(
+                                lang,
+                                "Knife (K) is available now: click structures to hide them and inspect the highlighted answer. Use the Systems list to hide whole systems. Ctrl+Z undo · Ctrl+Y / Ctrl+Shift+Z redo. The model resets on the next question.",
+                                "Dao mổ (K) đã dùng được: nhấp cấu trúc để ẩn và xem cấu trúc đúng được tô sáng. Dùng danh sách Hệ cơ quan để ẩn cả hệ. Ctrl+Z hoàn tác · Ctrl+Y / Ctrl+Shift+Z làm lại. Model đặt lại ở câu tiếp theo.",
+                            ))
+                            .size(theme::FONT_MICRO)
+                            .color(theme::TEXT_DIM),
+                        )
+                        .wrap(),
+                    );
                 }
                 Phase::Finished => {
                     let correct = s.correct_count();
@@ -502,6 +525,17 @@ impl App {
                     });
                 }
             }
+
+            if matches!(phase, Phase::Answering | Phase::Feedback) {
+                ui.add_space(10.0);
+                exam_systems_panel(
+                    ui,
+                    lang,
+                    anatomy,
+                    &mut self.scene,
+                    &mut self.exam_systems_open,
+                );
+            }
         });
 
         match act {
@@ -511,6 +545,119 @@ impl App {
             RtAct::Review => self.review_wrong(),
             RtAct::Exit => self.exit_exam(),
         }
+    }
+}
+
+/// Compact exam-only list of whole systems with eye toggles. Deliberately
+/// exposes no per-structure controls.
+fn exam_systems_panel(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    anatomy: &anatomy_core::Anatomy,
+    scene: &mut anatomy_core::SceneState,
+    open: &mut bool,
+) {
+    let vis_counts = tree::visibility_counts(anatomy, scene);
+    let systems: Vec<(u32, String, usize, usize)> = anatomy
+        .roots
+        .iter()
+        .filter_map(|&root| {
+            anatomy.nodes.get(root as usize)?;
+            let (vis, total) = vis_counts.get(root as usize).copied().unwrap_or((0, 0));
+            Some((root, anatomy.node_name(root, lang), vis, total))
+        })
+        .collect();
+    let hidden_count = systems
+        .iter()
+        .filter(|(_, _, vis, total)| *total > 0 && *vis == 0)
+        .count();
+    let label = if hidden_count > 0 {
+        format!(
+            "{} · {} {}",
+            tr(lang, "Systems", "Hệ cơ quan"),
+            hidden_count,
+            tr(lang, "hidden", "đang ẩn")
+        )
+    } else {
+        tr(lang, "Systems", "Hệ cơ quan").to_owned()
+    };
+    if theme::ghost_button(ui, Some(Icon::Eye), &label, *open, true)
+        .on_hover_text(tr(
+            lang,
+            "Show / hide whole systems (not individual structures)",
+            "Hiện / ẩn cả hệ cơ quan (không ẩn từng cấu trúc)",
+        ))
+        .clicked()
+    {
+        *open = !*open;
+    }
+    if !*open || systems.is_empty() {
+        return;
+    }
+    ui.add_space(2.0);
+    let mut toggle: Option<(u32, bool)> = None;
+    let max_h = ui.available_height().clamp(96.0, 220.0);
+    ScrollArea::vertical()
+        .id_salt("exam_systems")
+        .max_height(max_h)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for (root, name, vis, total) in &systems {
+                let fully_visible = *total > 0 && *vis == *total;
+                let state_icon = if *total == 0 || *vis == 0 {
+                    Icon::EyeOff
+                } else if fully_visible {
+                    Icon::Eye
+                } else {
+                    Icon::CircleHalf
+                };
+                let gc = if *total == 0 || *vis == 0 {
+                    theme::TEXT_FAINT
+                } else if fully_visible {
+                    theme::TEXT_DIM
+                } else {
+                    theme::INFO_COLOR
+                };
+                ui.horizontal(|ui| {
+                    if theme::icon_button(ui, state_icon, 24.0, gc, false, true)
+                        .on_hover_text(tr(
+                            lang,
+                            "Click to show / hide this system",
+                            "Nhấp để hiện / ẩn hệ này",
+                        ))
+                        .clicked()
+                    {
+                        toggle = Some((*root, *vis != *total));
+                    }
+                    let name_w = (ui.available_width() - 54.0).max(40.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(name_w, 20.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(name)
+                                        .size(theme::FONT_META)
+                                        .color(theme::TEXT),
+                                )
+                                .truncate(),
+                            );
+                        },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{vis}/{total}"))
+                                .size(theme::FONT_MICRO)
+                                .family(egui::FontFamily::Monospace)
+                                .color(gc),
+                        );
+                    });
+                });
+            }
+        });
+    if let Some((root, vis)) = toggle {
+        scene.set_node_visible(anatomy, root, vis);
     }
 }
 
@@ -549,11 +696,7 @@ fn feedback_detail(
             lines.join("\n")
         }
         Question::Landmark { name, .. } => {
-            let mut lines = vec![format!(
-                "{} {}",
-                tr(lang, "Landmark:", "Điểm mốc:"),
-                name
-            )];
+            let mut lines = vec![format!("{} {}", tr(lang, "Landmark:", "Điểm mốc:"), name)];
             let bh = anatomy.body_height_m;
             match res.ratio {
                 Some(r) => {
@@ -580,7 +723,9 @@ fn feedback_detail(
             lines.join("\n")
         }
     };
-    RichText::new(text).size(theme::FONT_BODY).color(theme::TEXT)
+    RichText::new(text)
+        .size(theme::FONT_BODY)
+        .color(theme::TEXT)
 }
 
 /// Compact wrong-answer card: question → chosen → answer.
@@ -600,7 +745,8 @@ fn wrong_card(
                 ui.label(
                     RichText::new(format!("#{n}"))
                         .size(theme::FONT_META)
-                        .strong().family(theme::semibold_family())
+                        .strong()
+                        .family(theme::semibold_family())
                         .color(theme::ERR_COLOR),
                 );
                 let q = match &res.question {
@@ -613,7 +759,13 @@ fn wrong_card(
                         format!("{} {name}", tr(lang, "Place dot:", "Đặt điểm:"))
                     }
                 };
-                ui.label(RichText::new(q).size(theme::FONT_META).strong().family(theme::semibold_family()).color(theme::TEXT));
+                ui.label(
+                    RichText::new(q)
+                        .size(theme::FONT_META)
+                        .strong()
+                        .family(theme::semibold_family())
+                        .color(theme::TEXT),
+                );
             });
             ui.add_space(3.0);
             let (chosen_txt, answer_txt) = match &res.question {
@@ -648,14 +800,26 @@ fn wrong_card(
                         .size(theme::FONT_MICRO)
                         .color(theme::TEXT_DIM),
                 );
-                ui.label(RichText::new(chosen_txt).size(theme::FONT_META).color(theme::ERR_COLOR));
-                ui.label(RichText::new("→").size(theme::FONT_MICRO).color(theme::TEXT_DIM));
+                ui.label(
+                    RichText::new(chosen_txt)
+                        .size(theme::FONT_META)
+                        .color(theme::ERR_COLOR),
+                );
+                ui.label(
+                    RichText::new("→")
+                        .size(theme::FONT_MICRO)
+                        .color(theme::TEXT_DIM),
+                );
                 ui.label(
                     RichText::new(format!("{}:", tr(lang, "Correct", "Đúng")))
                         .size(theme::FONT_MICRO)
                         .color(theme::TEXT_DIM),
                 );
-                ui.label(RichText::new(answer_txt).size(theme::FONT_META).color(theme::OK_COLOR));
+                ui.label(
+                    RichText::new(answer_txt)
+                        .size(theme::FONT_META)
+                        .color(theme::OK_COLOR),
+                );
             });
             if res.timed_out {
                 ui.label(

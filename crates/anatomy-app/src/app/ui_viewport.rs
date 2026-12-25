@@ -137,13 +137,17 @@ impl App {
 
         // ---- exam mode ---------------------------------------------------
         if let Some((phase, question)) = exam_info {
-            if phase != Phase::Answering {
-                return;
-            }
             if self.tool == Tool::Knife {
-                if let Some(id) = picked {
+                // Knife works while answering and after answer feedback so the
+                // student can hide blocking structures and inspect the answer.
+                if matches!(phase, Phase::Answering | Phase::Feedback)
+                    && let Some(id) = picked
+                {
                     self.scene.knife_hide(id);
                 }
+                return;
+            }
+            if phase != Phase::Answering {
                 return;
             }
             match question {
@@ -204,20 +208,21 @@ impl App {
         let (rect, resp) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
 
-        // Bottom-right overlay: reset camera / show all / help, next to the gizmo.
+        // Bottom-right overlay: undo / redo / reset camera / show all / help,
+        // next to the gizmo.
         let gizmo_center = pos2(rect.right() - 46.0, rect.bottom() - 46.0);
         let overlay_btn = 26.0_f32;
         let overlay_pad = 4.0_f32;
         let overlay_gap = 4.0_f32;
+        let overlay_count = 5.0_f32;
+        let overlay_width =
+            overlay_btn * overlay_count + overlay_gap * (overlay_count - 1.0) + overlay_pad * 2.0;
         let overlay_group = Rect::from_min_size(
             pos2(
-                rect.right() - 80.0 - (overlay_btn * 3.0 + overlay_gap * 2.0 + overlay_pad * 2.0),
+                rect.right() - 80.0 - overlay_width,
                 gizmo_center.y - (overlay_btn + overlay_pad * 2.0) * 0.5,
             ),
-            vec2(
-                overlay_btn * 3.0 + overlay_gap * 2.0 + overlay_pad * 2.0,
-                overlay_btn + overlay_pad * 2.0,
-            ),
+            vec2(overlay_width, overlay_btn + overlay_pad * 2.0),
         );
 
         // Build the help panel contents up front so its rect can be excluded from
@@ -283,8 +288,8 @@ impl App {
                         .to_owned(),
                         tr(
                             lang,
-                            "Ctrl+Z undo · Ctrl+Y / Ctrl+Shift+Z redo",
-                            "Ctrl+Z hoàn tác · Ctrl+Y / Ctrl+Shift+Z làm lại",
+                            "Undo / Redo buttons in the corner · Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z",
+                            "Nút Hoàn tác / Làm lại ở góc · Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z",
                         )
                         .to_owned(),
                         tr(
@@ -297,12 +302,26 @@ impl App {
                 ),
                 (
                     tr(lang, "EXAM", "BÀI THI"),
-                    vec![tr(
-                        lang,
-                        "Enter submits the answer, then advances after feedback",
-                        "Enter nộp câu trả lời, rồi chuyển câu sau phản hồi",
-                    )
-                    .to_owned()],
+                    vec![
+                        tr(
+                            lang,
+                            "Enter submits the answer, then advances after feedback",
+                            "Enter nộp câu trả lời, rồi chuyển câu sau phản hồi",
+                        )
+                        .to_owned(),
+                        tr(
+                            lang,
+                            "Knife (K) works while answering and after feedback to hide structures; model resets each question",
+                            "Dao mổ (K) dùng được khi trả lời và sau phản hồi để ẩn cấu trúc; model đặt lại mỗi câu",
+                        )
+                        .to_owned(),
+                        tr(
+                            lang,
+                            "Show / hide whole systems in the exam panel; Undo / Redo buttons or Ctrl+Z / Ctrl+Y",
+                            "Hiện / ẩn cả hệ trong bảng bài thi; nút Hoàn tác / Làm lại hoặc Ctrl+Z / Ctrl+Y",
+                        )
+                        .to_owned(),
+                    ],
                 ),
             ];
             let mut items = Vec::new();
@@ -337,12 +356,8 @@ impl App {
         let help_hint_h = 25.0_f32;
         let help_rect = if self.help_open {
             let panel_h = help_content_h + 20.0;
-            let top = (rect.bottom() - 12.0 - help_hint_h - 8.0 - panel_h)
-                .max(rect.min.y + 12.0);
-            Rect::from_min_size(
-                pos2(rect.min.x + 12.0, top),
-                vec2(help_width, panel_h),
-            )
+            let top = (rect.bottom() - 12.0 - help_hint_h - 8.0 - panel_h).max(rect.min.y + 12.0);
+            Rect::from_min_size(pos2(rect.min.x + 12.0, top), vec2(help_width, panel_h))
         } else {
             Rect::NOTHING
         };
@@ -355,8 +370,9 @@ impl App {
             let orbit_drag = resp.dragged_by(egui::PointerButton::Middle)
                 || resp.dragged_by(egui::PointerButton::Secondary)
                 || (resp.dragged_by(egui::PointerButton::Primary) && mods.alt);
-            let pan_drag = (resp.dragged_by(egui::PointerButton::Primary) && mods.shift && !mods.alt)
-                || (orbit_drag && mods.shift);
+            let pan_drag =
+                (resp.dragged_by(egui::PointerButton::Primary) && mods.shift && !mods.alt)
+                    || (orbit_drag && mods.shift);
             if pan_drag {
                 self.cam.pan(delta.x, delta.y, rect.height());
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -399,8 +415,8 @@ impl App {
         }
 
         // ---- adaptive quality: fast while the camera moves ------------------
-        let fast_mode = self.store.settings.fast_moving
-            && (camera_interacting || self.cam.is_moving());
+        let fast_mode =
+            self.store.settings.fast_moving && (camera_interacting || self.cam.is_moving());
         let base_scale = self.store.settings.render_scale.clamp(1.0, 1.5);
         let render_scale = if fast_mode {
             base_scale.min(1.0)
@@ -500,7 +516,10 @@ impl App {
         let hover_ok = self.tool == Tool::Select
             && !self.cam.is_moving()
             && !resp.dragged()
-            && match (exam_phase, self.exam.as_ref().and_then(|e| e.session.current())) {
+            && match (
+                exam_phase,
+                self.exam.as_ref().and_then(|e| e.session.current()),
+            ) {
                 (None, _) => true,
                 (Some(Phase::Answering), Some(Question::Structure { .. })) => true,
                 _ => false,
@@ -606,7 +625,11 @@ impl App {
                             }
                             let cp = res.point.and_then(|q| project_point(vp, rect, q));
                             if let Some(cp) = cp {
-                                let c = if res.correct { theme::OK_COLOR } else { theme::ERR_COLOR };
+                                let c = if res.correct {
+                                    theme::OK_COLOR
+                                } else {
+                                    theme::ERR_COLOR
+                                };
                                 draw_marker_dot(&painter, cp, c, 5.0);
                                 if let Some(ap) = ap {
                                     painter.line_segment(
@@ -710,9 +733,49 @@ impl App {
                 Vec2::splat(overlay_btn),
             )
         };
-        let reset_rect = make_btn_rect(0.0);
-        let show_rect = make_btn_rect(1.0);
-        let help_btn_rect = make_btn_rect(2.0);
+        let undo_rect = make_btn_rect(0.0);
+        let redo_rect = make_btn_rect(1.0);
+        let reset_rect = make_btn_rect(2.0);
+        let show_rect = make_btn_rect(3.0);
+        let help_btn_rect = make_btn_rect(4.0);
+        let can_undo = self.history_allowed() && self.scene.can_undo();
+        let can_redo = self.history_allowed() && self.scene.can_redo();
+        let undo_resp = ui
+            .interact(
+                undo_rect,
+                ui.scope_id().with("viewport_undo"),
+                if can_undo {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                },
+            )
+            .on_hover_text(tr(lang, "Undo (Ctrl+Z)", "Hoàn tác (Ctrl+Z)"));
+        let undo_resp = if can_undo {
+            undo_resp.on_hover_cursor(CursorIcon::PointingHand)
+        } else {
+            undo_resp
+        };
+        let redo_resp = ui
+            .interact(
+                redo_rect,
+                ui.scope_id().with("viewport_redo"),
+                if can_redo {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                },
+            )
+            .on_hover_text(tr(
+                lang,
+                "Redo (Ctrl+Y / Ctrl+Shift+Z)",
+                "Làm lại (Ctrl+Y / Ctrl+Shift+Z)",
+            ));
+        let redo_resp = if can_redo {
+            redo_resp.on_hover_cursor(CursorIcon::PointingHand)
+        } else {
+            redo_resp
+        };
         let reset_resp = ui
             .interact(
                 reset_rect,
@@ -740,15 +803,13 @@ impl App {
                 egui::Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(tr(
-                lang,
-                "Controls & shortcuts",
-                "Điều khiển & phím tắt",
-            ));
-        for (rect_btn, resp_btn, icon_btn, active) in [
-            (reset_rect, &reset_resp, Icon::Reset, false),
-            (show_rect, &show_resp, Icon::Eye, false),
-            (help_btn_rect, &help_resp, Icon::Help, self.help_open),
+            .on_hover_text(tr(lang, "Controls & shortcuts", "Điều khiển & phím tắt"));
+        for (rect_btn, resp_btn, icon_btn, active, enabled) in [
+            (undo_rect, &undo_resp, Icon::Undo, false, can_undo),
+            (redo_rect, &redo_resp, Icon::Redo, false, can_redo),
+            (reset_rect, &reset_resp, Icon::Reset, false, true),
+            (show_rect, &show_resp, Icon::Eye, false, true),
+            (help_btn_rect, &help_resp, Icon::Help, self.help_open, true),
         ] {
             if active {
                 painter.rect_filled(
@@ -762,7 +823,7 @@ impl App {
                     Stroke::new(theme::BORDER_W, theme::OUTLINE),
                     StrokeKind::Inside,
                 );
-            } else if resp_btn.hovered() {
+            } else if enabled && resp_btn.hovered() {
                 painter.rect_filled(
                     rect_btn,
                     CornerRadius::same(theme::RADIUS_SM),
@@ -777,12 +838,20 @@ impl App {
             }
             let tint = if active {
                 theme::ON_ACCENT
+            } else if !enabled {
+                theme::TEXT_FAINT
             } else if resp_btn.hovered() {
                 theme::TEXT
             } else {
                 theme::TEXT_DIM
             };
             icons::draw(&painter, rect_btn.shrink(5.0), icon_btn, tint);
+        }
+        if undo_resp.clicked() {
+            self.undo_scene();
+        }
+        if redo_resp.clicked() {
+            self.redo_scene();
         }
         if reset_resp.clicked() {
             self.cam.reset();
@@ -915,11 +984,7 @@ impl App {
                                     Stroke::new(theme::BORDER_W, theme::OVERLAY_BORDER),
                                     StrokeKind::Inside,
                                 );
-                                painter.galley(
-                                    chip.min + vec2(8.0, 4.0),
-                                    galley,
-                                    theme::TEXT,
-                                );
+                                painter.galley(chip.min + vec2(8.0, 4.0), galley, theme::TEXT);
                             }
                         }
                     }
@@ -933,7 +998,10 @@ impl App {
                 || hint_rect.contains(pos)
                 || (self.help_open && help_rect.contains(pos));
             if !over_ui {
-                let px = ((pos.x - rect.min.x) * scale_x, (pos.y - rect.min.y) * scale_y);
+                let px = (
+                    (pos.x - rect.min.x) * scale_x,
+                    (pos.y - rect.min.y) * scale_y,
+                );
                 if resp.double_clicked() && self.exam.is_none() {
                     let mut id = self.scene.hovered;
                     if id.is_none() {
@@ -979,27 +1047,15 @@ mod tests {
             ratio: None,
         };
         assert_eq!(
-            feedback_correct_structure(&result(
-                Question::Structure { target: 5 },
-                Some(3),
-                false
-            )),
+            feedback_correct_structure(&result(Question::Structure { target: 5 }, Some(3), false)),
             Some(5)
         );
         assert_eq!(
-            feedback_correct_structure(&result(
-                Question::Structure { target: 5 },
-                Some(5),
-                true
-            )),
+            feedback_correct_structure(&result(Question::Structure { target: 5 }, Some(5), true)),
             Some(5)
         );
         assert_eq!(
-            feedback_correct_structure(&result(
-                Question::Structure { target: 5 },
-                None,
-                false
-            )),
+            feedback_correct_structure(&result(Question::Structure { target: 5 }, None, false)),
             Some(5)
         );
         assert_eq!(

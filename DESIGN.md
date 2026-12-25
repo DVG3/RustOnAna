@@ -138,8 +138,9 @@ text/icon + ink outline; disabled → dim fill, `TEXT_FAINT` text, no shadow.
 ### Top bar & structure chooser
 
 - Top bar, left to right: wordmark, study/exam switch, tool track (`Select, Knife, Fade, Isolate,
-  Landmark`; exam restricts to tools allowed by the exam), then right-aligned language, more menu,
-  inspector toggle and primary exam/back action.
+  Landmark`; exam allows Select + Knife while answering and during feedback, and only Select on the
+  finished screen), then right-aligned language, more menu, inspector toggle and primary
+  exam/back action.
 - Left panel uses a two-pane taxonomy chooser in study mode:
   - **Pane 1** — system root buttons and, in Levels tab, the existing detail-level controls.
   - **Pane 2** — virtualized list of structures belonging to the active root system. Opens when a
@@ -162,12 +163,19 @@ text/icon + ink outline; disabled → dim fill, `TEXT_FAINT` text, no shadow.
 
 - Bottom-left: contextual tool strip (icon + tool name + short hint). Do not duplicate the tool
   name as a top-left badge.
-- Bottom-right: orientation gizmo plus a compact track of camera/visibility/help actions.
-  Exclude overlay rects from picking and click-to-select.
+- Bottom-right: orientation gizmo plus a compact track of undo/redo, camera, visibility and help
+  actions. Undo/Redo are real buttons (not shortcut-only) and share the same enabled rule as the
+  shortcuts, so they remain usable on touch/Android. Exclude overlay rects from picking and
+  click-to-select.
 - Hovered structure name chip appears near the cursor in **study mode only** (never in exams).
 - Help (`?`) toggles a bilingual controls panel; Escape closes it.
 - Scene resets (`Show all`, exam start/next/wrong-review) use `reset_scene`: all anatomy visible,
   helper overlays/fascia/reference nodes hidden, clean selection/hover/fade/isolate.
+- Exam panel exposes a compact **Systems** list with whole-system eye toggles only (no
+  per-structure rows) while answering and during feedback. The scene resets on the next question.
+- Knife works in exam while answering and during answer feedback so the student can hide blocking
+  structures and inspect the highlighted correct answer. Moving to the next question resets the
+  scene and switches back to Select.
 
 ### Select highlight
 

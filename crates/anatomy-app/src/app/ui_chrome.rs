@@ -47,30 +47,31 @@ impl App {
                 &Tool::ALL
             };
             theme::track_frame().show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.horizontal(|ui| {
-                        for &tool in tools {
-                            let active = self.tool == tool;
-                            let resp = theme::tool_button(
-                                ui,
-                                tool.icon(),
-                                tool.label(lang),
-                                active,
-                                true,
-                                compact,
-                            )
-                            .on_hover_text(format!(
-                                "{} ({})  —  {}",
-                                tool.label(lang),
-                                tool.glyph(),
-                                tool.hint(lang)
-                            ));
-                            if resp.clicked() {
-                                self.set_tool(tool);
-                            }
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.horizontal(|ui| {
+                    for &tool in tools {
+                        let active = self.tool == tool;
+                        let enabled = self.tool_allowed(tool);
+                        let resp = theme::tool_button(
+                            ui,
+                            tool.icon(),
+                            tool.label(lang),
+                            active,
+                            enabled,
+                            compact,
+                        )
+                        .on_hover_text(format!(
+                            "{} ({})  —  {}",
+                            tool.label(lang),
+                            tool.glyph(),
+                            tool.hint(lang)
+                        ));
+                        if resp.clicked() {
+                            self.set_tool(tool);
                         }
-                    });
+                    }
                 });
+            });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = if compact { 4.0 } else { 6.0 };
@@ -142,15 +143,9 @@ impl App {
                         self.inspector_open = !self.inspector_open;
                     }
 
-                    let more = theme::icon_button(
-                        ui,
-                        Icon::More,
-                        28.0,
-                        theme::TEXT_DIM,
-                        false,
-                        true,
-                    )
-                    .on_hover_text(tr(lang, "More", "Thêm"));
+                    let more =
+                        theme::icon_button(ui, Icon::More, 28.0, theme::TEXT_DIM, false, true)
+                            .on_hover_text(tr(lang, "More", "Thêm"));
                     let mut open_settings = false;
                     let mut open_about = false;
                     egui::Popup::menu(&more).show(|ui| {
@@ -219,7 +214,11 @@ impl App {
             let width = ui.available_width() - if has_text { 24.0 } else { 0.0 };
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.search_query)
-                    .hint_text(tr(lang, "Search structures (EN / VI)…", "Tìm cấu trúc (EN / VI)…"))
+                    .hint_text(tr(
+                        lang,
+                        "Search structures (EN / VI)…",
+                        "Tìm cấu trúc (EN / VI)…",
+                    ))
                     .desired_width(width),
             );
             if resp.changed() {
@@ -237,63 +236,52 @@ impl App {
         // ---- mode switch + filters toggle ---------------------------------
         ui.horizontal(|ui| {
             theme::segmented_frame().show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.horizontal(|ui| {
-                        if theme::segment_button(
-                            ui,
-                            tr(lang, "Tree", "Cây phân loại"),
-                            self.nav_mode == NavMode::Tree,
-                            true,
-                        )
-                        .clicked()
-                            && self.nav_mode != NavMode::Tree
-                        {
-                            self.nav_mode = NavMode::Tree;
-                            self.save_store();
-                        }
-                        let lvl_resp = theme::segment_button(
-                            ui,
-                            tr(lang, "Levels", "Mức độ chi tiết"),
-                            self.nav_mode == NavMode::Levels,
-                            has_levels,
-                        );
-                        let lvl_resp = if has_levels {
-                            lvl_resp
-                        } else {
-                            lvl_resp.on_hover_text(tr(
-                                lang,
-                                "This pack has no detail-level data",
-                                "Gói này chưa có dữ liệu mức độ chi tiết",
-                            ))
-                        };
-                        if lvl_resp.clicked() && self.nav_mode != NavMode::Levels {
-                            self.nav_mode = NavMode::Levels;
-                            self.save_store();
-                        }
-                    });
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.horizontal(|ui| {
+                    if theme::segment_button(
+                        ui,
+                        tr(lang, "Tree", "Cây phân loại"),
+                        self.nav_mode == NavMode::Tree,
+                        true,
+                    )
+                    .clicked()
+                        && self.nav_mode != NavMode::Tree
+                    {
+                        self.nav_mode = NavMode::Tree;
+                        self.save_store();
+                    }
+                    let lvl_resp = theme::segment_button(
+                        ui,
+                        tr(lang, "Levels", "Mức độ chi tiết"),
+                        self.nav_mode == NavMode::Levels,
+                        has_levels,
+                    );
+                    let lvl_resp = if has_levels {
+                        lvl_resp
+                    } else {
+                        lvl_resp.on_hover_text(tr(
+                            lang,
+                            "This pack has no detail-level data",
+                            "Gói này chưa có dữ liệu mức độ chi tiết",
+                        ))
+                    };
+                    if lvl_resp.clicked() && self.nav_mode != NavMode::Levels {
+                        self.nav_mode = NavMode::Levels;
+                        self.save_store();
+                    }
                 });
+            });
             if self.nav_mode == NavMode::Tree {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let active_count =
-                        self.filter_systems.len() + usize::from(self.only_visible);
+                    let active_count = self.filter_systems.len() + usize::from(self.only_visible);
                     let label = if active_count > 0 {
                         format!("{} · {}", tr(lang, "Filters", "Bộ lọc"), active_count)
                     } else {
                         tr(lang, "Filters", "Bộ lọc").to_owned()
                     };
-                    if theme::ghost_button(
-                        ui,
-                        Some(Icon::Filter),
-                        &label,
-                        self.filters_open,
-                        true,
-                    )
-                    .on_hover_text(tr(
-                        lang,
-                        "Show or hide filters",
-                        "Hiện hoặc ẩn bộ lọc",
-                    ))
-                    .clicked()
+                    if theme::ghost_button(ui, Some(Icon::Filter), &label, self.filters_open, true)
+                        .on_hover_text(tr(lang, "Show or hide filters", "Hiện hoặc ẩn bộ lọc"))
+                        .clicked()
                     {
                         self.filters_open = !self.filters_open;
                     }
@@ -379,8 +367,16 @@ impl App {
                     theme::paint_brutal(ui, rect, &resp, active, true, theme::RADIUS_SM);
                     let hovered = resp.hovered();
                     let content = rect.translate(theme::press_offset(&resp, true));
-                    let fg = if active { theme::ON_ACCENT } else { theme::TEXT };
-                    let count_color = if active { theme::ON_ACCENT } else { theme::TEXT_FAINT };
+                    let fg = if active {
+                        theme::ON_ACCENT
+                    } else {
+                        theme::TEXT
+                    };
+                    let count_color = if active {
+                        theme::ON_ACCENT
+                    } else {
+                        theme::TEXT_FAINT
+                    };
 
                     let eye_size = 24.0;
                     let eye_rect = Rect::from_min_size(
@@ -614,8 +610,7 @@ impl App {
                 );
                 let var_w = if variant { 32.0 } else { 0.0 };
                 let left = content.min.x + 10.0;
-                let name_w =
-                    (rect.max.x - 5.0 - eye_size - 6.0 - var_w - left - 6.0).max(20.0);
+                let name_w = (rect.max.x - 5.0 - eye_size - 6.0 - var_w - left - 6.0).max(20.0);
                 let font = if selected {
                     theme::semibold_font(theme::FONT_META)
                 } else {
@@ -721,7 +716,6 @@ impl App {
         }
     }
 
-
     fn ui_filters_panel(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         let systems: Vec<(u16, String)> = match &self.data {
@@ -759,11 +753,7 @@ impl App {
                                     .frame(false)
                                     .small(),
                                 )
-                                .on_hover_text(tr(
-                                    lang,
-                                    "Clear all filters",
-                                    "Xoá tất cả bộ lọc",
-                                ))
+                                .on_hover_text(tr(lang, "Clear all filters", "Xoá tất cả bộ lọc"))
                                 .clicked()
                         {
                             self.filter_systems.clear();
@@ -781,12 +771,20 @@ impl App {
                             RichText::new(name)
                                 .size(theme::FONT_MICRO)
                                 .strong()
-                                .color(if sel { theme::ON_ACCENT } else { theme::TEXT_DIM }),
+                                .color(if sel {
+                                    theme::ON_ACCENT
+                                } else {
+                                    theme::TEXT_DIM
+                                }),
                         )
                         .fill(if sel { theme::ACCENT } else { theme::BG_CARD })
                         .stroke(Stroke::new(
                             theme::BORDER_W,
-                            if sel { theme::OUTLINE } else { theme::BORDER_STRONG },
+                            if sel {
+                                theme::OUTLINE
+                            } else {
+                                theme::BORDER_STRONG
+                            },
                         ))
                         .corner_radius(theme::RADIUS_SM)
                         .min_size(Vec2::new(0.0, 24.0));
@@ -890,10 +888,8 @@ impl App {
                     let selected = self.scene.selected == Some(hit.structure);
                     let visible = self.scene.is_visible(hit.structure);
                     let row_width = ui.available_width();
-                    let (rect, row_resp) = ui.allocate_exact_size(
-                        Vec2::new(row_width, 44.0),
-                        egui::Sense::click(),
-                    );
+                    let (rect, row_resp) =
+                        ui.allocate_exact_size(Vec2::new(row_width, 44.0), egui::Sense::click());
                     let row_hovered = row_resp.hovered() || ui.rect_contains_pointer(rect);
                     let row_resp = if row_hovered {
                         row_resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -944,13 +940,7 @@ impl App {
                         } else {
                             theme::ACCENT_SOFT
                         };
-                        let job = highlight_job(
-                            &name,
-                            &query,
-                            base_font,
-                            base_color,
-                            match_color,
-                        );
+                        let job = highlight_job(&name, &query, base_font, base_color, match_color);
                         child.add(egui::Label::new(job).truncate());
                         let mut sub = if visible {
                             systems
@@ -958,22 +948,16 @@ impl App {
                             format!("{} · {}", systems, tr(lang, "hidden", "đang ẩn"))
                         };
                         if s.variant {
-                            sub = format!(
-                                "{} · {}",
-                                sub,
-                                tr(lang, "variant", "biến thể")
-                            );
+                            sub = format!("{} · {}", sub, tr(lang, "variant", "biến thể"));
                         }
                         child.add(
-                            egui::Label::new(
-                                RichText::new(sub)
-                                    .size(theme::FONT_MICRO)
-                                    .color(if selected {
-                                        theme::ON_ACCENT
-                                    } else {
-                                        theme::TEXT_FAINT
-                                    }),
-                            )
+                            egui::Label::new(RichText::new(sub).size(theme::FONT_MICRO).color(
+                                if selected {
+                                    theme::ON_ACCENT
+                                } else {
+                                    theme::TEXT_FAINT
+                                },
+                            ))
                             .truncate(),
                         );
                     }
@@ -1077,12 +1061,8 @@ impl App {
                     let visible_count = if cur_idx == 0 { 0 } else { cum[cur_idx - 1] };
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        let value = format!(
-                            "{} · {}/{}",
-                            level_name(lang, cur),
-                            visible_count,
-                            total
-                        );
+                        let value =
+                            format!("{} · {}/{}", level_name(lang, cur), visible_count, total);
                         let value_w = 104.0;
                         let name_w = (ui.available_width() - value_w - 4.0).max(100.0);
                         ui.allocate_ui_with_layout(
@@ -1156,10 +1136,7 @@ fn highlight_job(
         let lower = text.to_lowercase();
         if let Some(start) = lower.find(&needle) {
             let end = start + needle.len();
-            if end <= text.len()
-                && text.is_char_boundary(start)
-                && text.is_char_boundary(end)
-            {
+            if end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end) {
                 if start > 0 {
                     job.append(&text[..start], 0.0, base_fmt.clone());
                 }

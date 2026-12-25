@@ -17,7 +17,7 @@ mod ui_viewport;
 use crate::data::Loaded;
 use crate::exam::{self, ExamSession, Phase, Tick};
 use crate::icons::Icon;
-use crate::store::{default_store_path, ExamConfig, Landmark, LandmarkKind, PoolMode, Store};
+use crate::store::{ExamConfig, Landmark, LandmarkKind, PoolMode, Store, default_store_path};
 use crate::theme::{self, tr};
 use crate::tree;
 use anatomy_core::{Anatomy, Lang, OrbitCamera, SceneState, SearchHit};
@@ -69,7 +69,11 @@ impl Tool {
     }
     pub fn hint(self, lang: Lang) -> &'static str {
         match self {
-            Tool::Select => tr(lang, "Click a structure to select it (double-click to focus)", "Nhấp vào cấu trúc để chọn (nhấp đúp để lấy nét)"),
+            Tool::Select => tr(
+                lang,
+                "Click a structure to select it (double-click to focus)",
+                "Nhấp vào cấu trúc để chọn (nhấp đúp để lấy nét)",
+            ),
             Tool::Knife => tr(
                 lang,
                 "Click a structure to hide it (only that structure). Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo",
@@ -85,7 +89,11 @@ impl Tool {
                 "Click a structure to show only it; click again or press Esc to exit isolate. Ctrl+Z undo, Ctrl+Y redo",
                 "Nhấp vào cấu trúc để cô lập; nhấp lại hoặc nhấn Esc để thoát cô lập. Ctrl+Z hoàn tác, Ctrl+Y làm lại",
             ),
-            Tool::Landmark => tr(lang, "Click a surface to drop a landmark pin", "Nhấp lên bề mặt để ghim điểm mốc"),
+            Tool::Landmark => tr(
+                lang,
+                "Click a surface to drop a landmark pin",
+                "Nhấp lên bề mặt để ghim điểm mốc",
+            ),
         }
     }
 
@@ -120,7 +128,29 @@ impl Tool {
         }
     }
 
-    pub const ALL: [Tool; 5] = [Tool::Select, Tool::Knife, Tool::Fade, Tool::Isolate, Tool::Landmark];
+    pub const ALL: [Tool; 5] = [
+        Tool::Select,
+        Tool::Knife,
+        Tool::Fade,
+        Tool::Isolate,
+        Tool::Landmark,
+    ];
+}
+
+/// Which tools are usable in an exam in the given phase (`None` = study mode).
+/// Knife stays available while answering and in answer feedback so the student
+/// can uncover structures; only Select is active after the exam is finished.
+pub fn tool_allowed_for_phase(phase: Option<Phase>, tool: Tool) -> bool {
+    match phase {
+        None => true,
+        Some(Phase::Answering | Phase::Feedback) => matches!(tool, Tool::Select | Tool::Knife),
+        Some(Phase::Finished) => tool == Tool::Select,
+    }
+}
+
+/// Whether scene undo/redo history may be edited outside study mode.
+pub fn history_allowed_for_phase(phase: Option<Phase>) -> bool {
+    !matches!(phase, Some(Phase::Finished))
 }
 
 pub enum LandmarkDlg {
@@ -287,6 +317,8 @@ pub struct App {
     pub confirm_start_save: bool,
     pub exam: Option<ExamRuntime>,
     pub study_restore: Option<StudyRestore>,
+    /// Whether the exam panel's whole-system show/hide list is expanded.
+    pub exam_systems_open: bool,
 
     // ---- viewport interaction caches ----------------------------------
     pub last_hover_pick: Option<((f32, f32), Instant)>,
@@ -322,7 +354,11 @@ impl App {
             let _ = tx.send(res);
         });
 
-        let preset_idx = if store.presets.is_empty() { None } else { Some(0) };
+        let preset_idx = if store.presets.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
         let exam_cfg = preset_idx
             .map(|i| store.presets[i].config.clone())
             .unwrap_or_default();
@@ -373,6 +409,7 @@ impl App {
             confirm_start_save: false,
             exam: None,
             study_restore: None,
+            exam_systems_open: true,
             last_hover_pick: None,
             last_hover_pos: None,
             fast_render_active: false,
@@ -581,8 +618,36 @@ impl App {
         self.scene.apply_visibility_batch(&changes);
     }
 
+    pub fn exam_phase(&self) -> Option<Phase> {
+        self.exam.as_ref().map(|e| e.session.phase)
+    }
+
+    pub fn tool_allowed(&self, tool: Tool) -> bool {
+        tool_allowed_for_phase(self.exam_phase(), tool)
+    }
+
+    pub fn history_allowed(&self) -> bool {
+        history_allowed_for_phase(self.exam_phase())
+    }
+
+    pub fn undo_scene(&mut self) -> bool {
+        if self.history_allowed() {
+            self.scene.undo()
+        } else {
+            false
+        }
+    }
+
+    pub fn redo_scene(&mut self) -> bool {
+        if self.history_allowed() {
+            self.scene.redo()
+        } else {
+            false
+        }
+    }
+
     pub fn set_tool(&mut self, tool: Tool) {
-        if self.exam_active() && !matches!(tool, Tool::Select | Tool::Knife) {
+        if !self.tool_allowed(tool) {
             return;
         }
         self.tool = tool;
@@ -758,8 +823,7 @@ impl App {
             }
             _ => {
                 let shared = exam::shared_regions(anatomy, &systems);
-                let shared_set: std::collections::HashSet<u32> =
-                    shared.iter().copied().collect();
+                let shared_set: std::collections::HashSet<u32> = shared.iter().copied().collect();
                 self.exam_cfg.regions_shared = shared;
                 for &s in &systems {
                     let own: Vec<u32> = exam::system_regions(anatomy, &[s])
@@ -860,6 +924,7 @@ impl App {
         }
         self.cam.reset();
         self.tool = Tool::Select;
+        self.exam_systems_open = true;
         self.last_hover_pick = None;
         self.landmark_dlg = None;
 
@@ -874,14 +939,12 @@ impl App {
             return;
         };
         let selected = self.scene.selected;
-        let point = self
-            .exam
-            .as_ref()
-            .and_then(|e| e.session.chosen_point);
+        let point = self.exam.as_ref().and_then(|e| e.session.chosen_point);
         let Some(exam) = self.exam.as_mut() else {
             return;
         };
-        exam.session.submit(data.anatomy(), selected, point, timed_out);
+        exam.session
+            .submit(data.anatomy(), selected, point, timed_out);
     }
 
     pub fn advance_question(&mut self) {
@@ -901,6 +964,9 @@ impl App {
             self.scene.select(None);
             self.scene.set_hovered(None);
         }
+        // Start each question with Select active so a Knife left over from
+        // exploring the previous feedback does not swallow the answer click.
+        self.tool = Tool::Select;
         self.last_hover_pick = None;
     }
 
@@ -922,6 +988,7 @@ impl App {
         }
         self.cam.reset();
         self.tool = Tool::Select;
+        self.exam_systems_open = true;
         self.last_hover_pick = None;
         self.exam = Some(ExamRuntime {
             session: ExamSession::new(cfg, wrong),
@@ -993,15 +1060,10 @@ impl App {
                 let Some(s) = anatomy.structures.get(structure as usize) else {
                     return;
                 };
-                let id = self.store.next_landmark_id.max(
-                    self.store
-                        .landmarks
-                        .iter()
-                        .map(|l| l.id)
-                        .max()
-                        .unwrap_or(0)
-                        + 1,
-                );
+                let id = self
+                    .store
+                    .next_landmark_id
+                    .max(self.store.landmarks.iter().map(|l| l.id).max().unwrap_or(0) + 1);
                 self.store.next_landmark_id = id + 1;
                 let sys = s
                     .systems
@@ -1072,18 +1134,12 @@ impl App {
             (undo, redo)
         });
         if undo || redo {
-            // Knife history is only meaningful in study mode and while
-            // answering an exam question (same phases where Knife is usable).
-            let allowed = match &self.exam {
-                None => true,
-                Some(e) => e.session.phase == Phase::Answering,
-            };
-            if allowed {
-                if undo {
-                    self.scene.undo();
-                } else {
-                    self.scene.redo();
-                }
+            // History is editable in study mode and during exam answering /
+            // feedback (the same phases where Knife is usable).
+            if undo {
+                self.undo_scene();
+            } else {
+                self.redo_scene();
             }
             return;
         }
@@ -1164,13 +1220,9 @@ impl App {
         } else {
             None
         };
-        self.search_results = data.search.search(
-            data.anatomy(),
-            &self.search_query,
-            &systems,
-            scene,
-            200,
-        );
+        self.search_results =
+            data.search
+                .search(data.anatomy(), &self.search_query, &systems, scene, 200);
     }
 }
 
@@ -1198,8 +1250,21 @@ fn resolve_pack_dir() -> PathBuf {
         if let Some(dir) = exe.parent() {
             cands.push(dir.join("assets").join("packs").join("za-anatomy"));
             cands.push(dir.join("packs").join("za-anatomy"));
-            cands.push(dir.join("..").join("..").join("assets").join("packs").join("za-anatomy"));
-            cands.push(dir.join("..").join("..").join("..").join("assets").join("packs").join("za-anatomy"));
+            cands.push(
+                dir.join("..")
+                    .join("..")
+                    .join("assets")
+                    .join("packs")
+                    .join("za-anatomy"),
+            );
+            cands.push(
+                dir.join("..")
+                    .join("..")
+                    .join("..")
+                    .join("assets")
+                    .join("packs")
+                    .join("za-anatomy"),
+            );
         }
     }
     for c in &cands {
@@ -1388,11 +1453,7 @@ impl eframe::App for App {
                                 false,
                                 true,
                             )
-                            .on_hover_text(tr(
-                                lang,
-                                "Close details panel",
-                                "Đóng bảng chi tiết",
-                            ))
+                            .on_hover_text(tr(lang, "Close details panel", "Đóng bảng chi tiết"))
                             .clicked()
                             {
                                 self.inspector_open = false;
@@ -1444,7 +1505,14 @@ impl App {
                     );
                     ui.add_space(28.0);
                     if let Some(err) = &self.load_err {
-                        ui.colored_label(theme::ERR_COLOR, tr(self.lang, "Could not load the anatomy pack:", "Không thể tải gói giải phẫu:"));
+                        ui.colored_label(
+                            theme::ERR_COLOR,
+                            tr(
+                                self.lang,
+                                "Could not load the anatomy pack:",
+                                "Không thể tải gói giải phẫu:",
+                            ),
+                        );
                         ui.add_space(6.0);
                         ui.label(RichText::new(err).color(theme::TEXT).monospace());
                         ui.add_space(10.0);
@@ -1460,8 +1528,12 @@ impl App {
                         ui.spinner();
                         ui.add_space(8.0);
                         ui.label(
-                            RichText::new(tr(self.lang, "Loading anatomy pack…", "Đang tải gói giải phẫu…"))
-                                .color(theme::TEXT_DIM),
+                            RichText::new(tr(
+                                self.lang,
+                                "Loading anatomy pack…",
+                                "Đang tải gói giải phẫu…",
+                            ))
+                            .color(theme::TEXT_DIM),
                         );
                     }
                 });
@@ -1527,7 +1599,10 @@ mod tests {
         scene.knife_hide(1);
         assert!(scene.can_undo());
         reset_scene(&anatomy, &mut scene);
-        assert!(scene.is_visible(0), "anatomy structure must be visible after reset");
+        assert!(
+            scene.is_visible(0),
+            "anatomy structure must be visible after reset"
+        );
         assert!(!scene.is_visible(1), "reference structure must stay hidden");
         assert!(!scene.can_undo());
         assert!(scene.selected.is_none());
@@ -1545,5 +1620,41 @@ mod tests {
         reset_scene(&anatomy, &mut scene);
         assert!(scene.is_visible(0));
         assert!(!scene.is_visible(1));
+    }
+
+    #[test]
+    fn exam_tool_and_history_rules_follow_phase() {
+        for phase in [Phase::Answering, Phase::Feedback] {
+            let phase = Some(phase);
+            assert!(tool_allowed_for_phase(phase, Tool::Select));
+            assert!(tool_allowed_for_phase(phase, Tool::Knife));
+            for tool in [Tool::Fade, Tool::Isolate, Tool::Landmark] {
+                assert!(!tool_allowed_for_phase(phase, tool));
+            }
+            assert!(history_allowed_for_phase(phase));
+        }
+        assert!(tool_allowed_for_phase(Some(Phase::Finished), Tool::Select));
+        assert!(!tool_allowed_for_phase(Some(Phase::Finished), Tool::Knife));
+        assert!(!history_allowed_for_phase(Some(Phase::Finished)));
+        for tool in Tool::ALL {
+            assert!(tool_allowed_for_phase(None, tool));
+        }
+        assert!(history_allowed_for_phase(None));
+    }
+
+    #[test]
+    fn hiding_system_root_is_restored_by_reset_scene() {
+        let anatomy = test_anatomy();
+        let mut scene = SceneState::new(2);
+        reset_scene(&anatomy, &mut scene);
+        let root = anatomy.roots[0];
+        scene.set_node_visible(&anatomy, root, false);
+        assert!(
+            !scene.is_visible(0),
+            "system's structures must hide together"
+        );
+        reset_scene(&anatomy, &mut scene);
+        assert!(scene.is_visible(0), "reset must restore the system");
+        assert!(!scene.is_visible(1), "reference helpers stay hidden");
     }
 }

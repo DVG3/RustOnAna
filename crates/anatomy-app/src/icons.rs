@@ -16,6 +16,8 @@ pub enum Icon {
     Landmark,
     Close,
     Reset,
+    Undo,
+    Redo,
     ChevronRight,
     ChevronDown,
     Eye,
@@ -108,6 +110,18 @@ pub fn draw(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             polyline(&[(-0.8, -0.05), (0.0, -0.8), (0.8, -0.05)]);
             polyline(&[(-0.55, -0.05), (-0.55, 0.75), (0.55, 0.75), (0.55, -0.05)]);
             polyline(&[(-0.16, 0.75), (-0.16, 0.35), (0.16, 0.35), (0.16, 0.75)]);
+        }
+        Icon::Undo | Icon::Redo => {
+            // U-turn arrow; Redo mirrors Undo horizontally.
+            let sx = if icon == Icon::Undo { 1.0 } else { -1.0 };
+            polyline(&[(-0.4 * sx, -0.15), (-0.85 * sx, 0.25), (-0.4 * sx, 0.65)]);
+            polyline(&[
+                (-0.85 * sx, 0.25),
+                (-0.1 * sx, 0.25),
+                (0.25 * sx, 0.1),
+                (0.5 * sx, -0.2),
+                (0.55 * sx, -0.75),
+            ]);
         }
         Icon::ChevronRight => {
             polyline(&[(-0.35, -0.55), (0.3, 0.0), (-0.35, 0.55)]);

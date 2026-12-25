@@ -147,7 +147,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "anatomy-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anatomy-core",
  "anatomy-data",
@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "anatomy-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anatomy-core",
  "anatomy-data",
@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "anatomy-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "glam",
  "serde",
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "anatomy-data"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anatomy-core",
  "anyhow",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "anatomy-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anatomy-core",
  "anatomy-data",

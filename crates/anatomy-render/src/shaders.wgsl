@@ -146,12 +146,13 @@ fn fs_main(in: VsOut) -> FsOut {
   // Subtle cool atmosphere at silhouettes (much softer than a plastic rim).
   color += vec3<f32>(0.16, 0.18, 0.22) * (pow(1.0 - ndv, 4.0) * 0.25 * (0.35 + 0.65 * key_smooth));
 
-  // Selection / hover highlights remain vivid and unmistakable.
+  // Selection / hover highlights stay vivid and unmistakable against the
+  // anatomy palette: bright cool cyan, distinct from pastel fascia teal.
   let sel = st.y;
   let hov = st.z;
-  color = mix(color, vec3<f32>(1.0, 0.62, 0.16), sel * 0.55);
-  color += vec3<f32>(1.0, 0.72, 0.28) * (pow(1.0 - ndv, 3.0) * sel * 0.20);
-  color = mix(color, vec3<f32>(1.0, 0.90, 0.62), hov * 0.24);
+  color = mix(color, vec3<f32>(0.14, 0.74, 0.95), sel * 0.62);
+  color += vec3<f32>(0.35, 0.85, 1.0) * (pow(1.0 - ndv, 3.0) * sel * 0.25);
+  color = mix(color, vec3<f32>(0.82, 0.95, 1.0), hov * 0.26);
 
   // ACES filmic tone mapping with studio exposure.
   color = aces_filmic(color * 0.95);

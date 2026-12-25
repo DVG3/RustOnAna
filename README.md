@@ -6,7 +6,7 @@
 
 ![RustOnAna screenshot](docs/screenshot.png)
 
-**Tải bản chạy sẵn cho Windows x64 / Download portable Windows x64 build:** [GitHub Releases — `v0.01`](https://github.com/DVG3/RustOnAna/releases/tag/v0.01). Giải nén, chạy `anatomy-app.exe` hoặc `Run RustOnAna.bat` — không cần cài Rust hay VC++ runtime.
+**Tải bản chạy sẵn cho Windows x64 / Download portable Windows x64 build:** [GitHub Releases — `v0.02`](https://github.com/DVG3/RustOnAna/releases/tag/v0.02). Giải nén, chạy `anatomy-app.exe` hoặc `Run RustOnAna.bat` — không cần cài Rust hay VC++ runtime.
 
 [Tiếng Việt](#tiếng-việt) · [English](#english) · [Dữ liệu & ghi công](#dữ-liệu--ghi-công--data--attribution) · [Giấy phép](#giấy-phép--license)
 

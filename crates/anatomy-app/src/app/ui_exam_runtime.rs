@@ -26,8 +26,8 @@ fn fmt_time(secs: f32) -> String {
 fn status_line(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new(label).size(12.5).color(theme::TEXT_DIM));
-        ui.label(RichText::new(value).size(12.5).strong().color(color));
+        ui.label(RichText::new(label).size(theme::FONT_META).color(theme::TEXT_DIM));
+        ui.label(RichText::new(value).size(theme::FONT_META).strong().family(theme::semibold_family()).color(color));
     });
 }
 
@@ -53,8 +53,8 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(tr(lang, "Exam", "Kiểm tra"))
-                        .size(18.0)
-                        .strong()
+                        .size(theme::FONT_TITLE)
+                        .strong().family(theme::semibold_family())
                         .color(theme::ACCENT),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -66,8 +66,8 @@ impl App {
                         };
                         ui.label(
                             RichText::new(format!("{:.0}%", pct))
-                                .size(15.0)
-                                .strong()
+                                .size(theme::FONT_TITLE)
+                                .strong().family(theme::semibold_family())
                                 .color(theme::ACCENT_SOFT),
                         );
                     } else {
@@ -78,7 +78,7 @@ impl App {
                                 s.correct_count(),
                                 s.results.len()
                             ))
-                            .size(12.5)
+                            .size(theme::FONT_META)
                             .color(theme::TEXT_DIM),
                         );
                     }
@@ -102,7 +102,11 @@ impl App {
                         egui::ProgressBar::new(frac)
                             .desired_width(ui.available_width())
                             .fill(color)
-                            .text(format!("⏱ {}", fmt_time(rem))),
+                            .text(format!(
+                                "{}  {}",
+                                tr(lang, "Time left", "Còn lại"),
+                                fmt_time(rem)
+                            )),
                     );
                 }
                 if s.config.timer_mode == crate::store::TimerMode::PerQuestion {
@@ -121,7 +125,7 @@ impl App {
                                 .desired_width(ui.available_width())
                                 .fill(color)
                                 .text(format!(
-                                    "{}: {} s",
+                                    "{}  {}",
                                     tr(lang, "Time left", "Còn lại"),
                                     fmt_time(rem)
                                 )),
@@ -146,8 +150,8 @@ impl App {
                             index + 1,
                             total
                         ))
-                        .size(12.5)
-                        .strong()
+                        .size(theme::FONT_META)
+                        .strong().family(theme::semibold_family())
                         .color(theme::TEXT_DIM),
                     );
                     ui.add_space(4.0);
@@ -158,15 +162,15 @@ impl App {
                             let name = anatomy.structure_name(*target, lang);
                             ui.label(
                                 RichText::new(tr(lang, "Find and select:", "Tìm và chọn:"))
-                                    .size(13.0)
+                                    .size(theme::FONT_BODY)
                                     .color(theme::TEXT_DIM),
                             );
                             ui.add_space(2.0);
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(name)
-                                        .size(23.0)
-                                        .strong()
+                                        .size(theme::FONT_DISPLAY)
+                                        .strong().family(theme::semibold_family())
                                         .color(theme::ACCENT_SOFT),
                                 )
                                 .wrap(),
@@ -179,7 +183,7 @@ impl App {
                                         "Click the matching structure in the 3D viewport, then submit. Double-click is disabled during the exam.",
                                         "Nhấp cấu trúc tương ứng trong khung 3D rồi nộp. Nhấp đúp bị tắt trong khi thi.",
                                     ))
-                                    .size(12.5)
+                                    .size(theme::FONT_META)
                                     .color(theme::TEXT_DIM),
                                 )
                                 .wrap(),
@@ -188,7 +192,7 @@ impl App {
                             egui::Frame::NONE
                                 .fill(theme::BG_CARD)
                                 .stroke(Stroke::new(1.0, theme::BORDER))
-                                .corner_radius(8)
+                                .corner_radius(theme::RADIUS_MD)
                                 .inner_margin(egui::Margin::same(10))
                                 .show(ui, |ui| {
                                     match selected {
@@ -196,11 +200,11 @@ impl App {
                                             ui.label(
                                                 RichText::new(tr(
                                                     lang,
-                                                    "Structure selected ✓ — ready to submit",
-                                                    "Đã chọn cấu trúc ✓ — sẵn sàng nộp",
+                                                    "Structure selected — ready to submit",
+                                                    "Đã chọn cấu trúc — sẵn sàng nộp",
                                                 ))
-                                                .size(12.5)
-                                                .strong()
+                                                .size(theme::FONT_META)
+                                                .strong().family(theme::semibold_family())
                                                 .color(theme::ACCENT_SOFT),
                                             );
                                         }
@@ -211,7 +215,7 @@ impl App {
                                                     "Nothing selected yet — click a structure in the viewport.",
                                                     "Chưa chọn gì — hãy nhấp một cấu trúc trong khung 3D.",
                                                 ))
-                                                .size(12.5)
+                                                .size(theme::FONT_META)
                                                 .color(theme::TEXT_DIM),
                                             );
                                         }
@@ -222,15 +226,15 @@ impl App {
                         Question::Landmark { name, .. } => {
                             ui.label(
                                 RichText::new(tr(lang, "Place a dot on:", "Đặt điểm lên:"))
-                                    .size(13.0)
+                                    .size(theme::FONT_BODY)
                                     .color(theme::TEXT_DIM),
                             );
                             ui.add_space(2.0);
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(name.clone())
-                                        .size(23.0)
-                                        .strong()
+                                        .size(theme::FONT_DISPLAY)
+                                        .strong().family(theme::semibold_family())
                                         .color(theme::ACCENT_SOFT),
                                 )
                                 .wrap(),
@@ -240,23 +244,23 @@ impl App {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(format!(
-                                        "{} {:.0} cm (1/{:.0} {}, {:.1}%). {}",
+                                        "{} {:.0} cm ({:.1}% {}) {} {}",
                                         tr(
                                             lang,
-                                            "Click the model surface at this landmark. The dot counts as correct if it lands within",
-                                            "Nhấp lên bề mặt mô hình tại điểm mốc này. Điểm được tính đúng nếu nằm trong phạm vi"
+                                            "Click the surface at this landmark. Any dot within",
+                                            "Nhấp lên bề mặt tại điểm mốc này. Điểm đặt trong phạm vi"
                                         ),
                                         tol_cm,
-                                        (1.0 / s.config.penalty_ratio.max(1e-4)).round(),
-                                        tr(lang, "of body height", "chiều cao cơ thể"),
                                         s.config.penalty_ratio * 100.0,
+                                        tr(lang, "of body height", "chiều cao cơ thể"),
+                                        tr(lang, "counts as correct.", "được tính là đúng."),
                                         tr(
                                             lang,
                                             "Click again to move the dot.",
                                             "Nhấp lại để di chuyển điểm."
                                         ),
                                     ))
-                                    .size(12.5)
+                                    .size(theme::FONT_META)
                                     .color(theme::TEXT_DIM),
                                 )
                                 .wrap(),
@@ -265,7 +269,7 @@ impl App {
                             egui::Frame::NONE
                                 .fill(theme::BG_CARD)
                                 .stroke(Stroke::new(1.0, theme::BORDER))
-                                .corner_radius(8)
+                                .corner_radius(theme::RADIUS_MD)
                                 .inner_margin(egui::Margin::same(10))
                                 .show(ui, |ui| {
                                     if s.chosen_point.is_some() {
@@ -282,7 +286,7 @@ impl App {
                                                 "No dot placed yet — click the surface in the viewport.",
                                                 "Chưa đặt điểm — hãy nhấp lên bề mặt trong khung 3D.",
                                             ))
-                                            .size(12.5)
+                                            .size(theme::FONT_META)
                                             .color(theme::TEXT_DIM),
                                         );
                                     }
@@ -294,12 +298,12 @@ impl App {
                     ui.add_space(12.0);
                     let btn = theme::primary_button(
                         RichText::new(format!(
-                            "{}  (Enter ↵)",
+                            "{}  (Enter)",
                             tr(lang, "Submit answer", "Nộp câu trả lời")
                         ))
-                        .strong()
-                        .size(14.0)
-                        .color(Color32::from_rgb(24, 18, 6)),
+                        .strong().family(theme::semibold_family())
+                        .size(theme::FONT_BODY)
+                        .color(theme::ON_ACCENT),
                     );
                     if ui
                         .add_enabled(ready, btn)
@@ -320,7 +324,7 @@ impl App {
                                 "Knife (K): while answering a structure question you may hide a blocking structure with the Knife tool (Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo). The model resets when you move to the next question.",
                                 "Dao mổ (K): khi đang trả lời câu hỏi cấu trúc, bạn có thể dùng Dao mổ để ẩn cấu trúc che khuất (Ctrl+Z hoàn tác, Ctrl+Y / Ctrl+Shift+Z làm lại). Model sẽ được đặt lại khi chuyển sang câu tiếp theo.",
                             ))
-                            .size(11.5)
+                            .size(theme::FONT_MICRO)
                             .color(theme::TEXT_DIM),
                         )
                         .wrap(),
@@ -333,19 +337,19 @@ impl App {
                     };
                     let is_last = index + 1 >= total;
                     let (title, color) = if res.correct {
-                        (tr(lang, "✓ Correct", "✓ Chính xác"), theme::OK_COLOR)
+                        (tr(lang, "Correct", "Chính xác"), theme::OK_COLOR)
                     } else if res.timed_out {
-                        (tr(lang, "⏱ Time's up", "⏱ Hết giờ"), theme::ERR_COLOR)
+                        (tr(lang, "Time's up", "Hết giờ"), theme::ERR_COLOR)
                     } else {
-                        (tr(lang, "✗ Incorrect", "✗ Chưa đúng"), theme::ERR_COLOR)
+                        (tr(lang, "Incorrect", "Chưa đúng"), theme::ERR_COLOR)
                     };
                     egui::Frame::NONE
                         .fill(theme::BG_CARD)
                         .stroke(Stroke::new(1.5, color))
-                        .corner_radius(9)
+                        .corner_radius(theme::RADIUS_MD)
                         .inner_margin(egui::Margin::same(14))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(title).size(22.0).strong().color(color));
+                            ui.label(RichText::new(title).size(theme::FONT_DISPLAY).strong().family(theme::semibold_family()).color(color));
                             ui.add_space(6.0);
                             ui.add(egui::Label::new(feedback_detail(anatomy, lang, s.config.penalty_ratio, res)).wrap());
                         });
@@ -357,10 +361,10 @@ impl App {
                         tr(lang, "Next question", "Câu tiếp theo")
                     };
                     let btn = theme::primary_button(
-                        RichText::new(format!("{label}  (Enter ↵)"))
-                            .strong()
-                            .size(14.0)
-                            .color(Color32::from_rgb(24, 18, 6)),
+                        RichText::new(format!("{label}  (Enter)"))
+                            .strong().family(theme::semibold_family())
+                            .size(theme::FONT_BODY)
+                            .color(theme::ON_ACCENT),
                     );
                     if ui.add(btn).clicked() {
                         act = RtAct::Next;
@@ -371,10 +375,10 @@ impl App {
                             egui::Label::new(
                                 RichText::new(tr(
                                     lang,
-                                    "The correct structure is highlighted in amber in the 3D view.",
-                                    "Cấu trúc đúng đang được tô sáng màu cam trong khung 3D.",
+                                    "The correct structure is highlighted in the 3D view.",
+                                    "Cấu trúc đúng đang được tô sáng trong khung 3D.",
                                 ))
-                                .size(11.5)
+                                .size(theme::FONT_MICRO)
                                 .color(theme::TEXT_DIM),
                             )
                             .wrap(),
@@ -391,18 +395,18 @@ impl App {
                     egui::Frame::NONE
                         .fill(theme::BG_CARD)
                         .stroke(Stroke::new(1.0, theme::BORDER))
-                        .corner_radius(9)
+                        .corner_radius(theme::RADIUS_MD)
                         .inner_margin(egui::Margin::same(14))
                         .show(ui, |ui| {
                             ui.label(
                                 RichText::new(tr(lang, "Exam finished", "Đã hoàn thành bài kiểm tra"))
-                                    .size(14.0)
+                                    .size(theme::FONT_BODY)
                                     .color(theme::TEXT_DIM),
                             );
                             ui.label(
                                 RichText::new(format!("{:.0}%", pct))
-                                    .size(34.0)
-                                    .strong()
+                                    .size(theme::FONT_HERO)
+                                    .strong().family(theme::semibold_family())
                                     .color(if pct >= 80.0 {
                                         theme::OK_COLOR
                                     } else if pct >= 50.0 {
@@ -418,7 +422,7 @@ impl App {
                                     correct,
                                     total
                                 ))
-                                .size(13.0)
+                                .size(theme::FONT_BODY)
                                 .color(theme::TEXT),
                             );
                             ui.label(
@@ -427,7 +431,7 @@ impl App {
                                     tr(lang, "Time spent:", "Thời gian làm bài:"),
                                     fmt_time(s.elapsed)
                                 ))
-                                .size(12.5)
+                                .size(theme::FONT_META)
                                 .color(theme::TEXT_DIM),
                             );
                         });
@@ -441,7 +445,7 @@ impl App {
                                 "Perfect! There are no wrong answers to review.",
                                 "Tuyệt vời! Không có câu sai nào để ôn lại.",
                             ))
-                            .size(13.0)
+                            .size(theme::FONT_BODY)
                             .color(theme::OK_COLOR),
                         );
                     } else {
@@ -451,8 +455,8 @@ impl App {
                                 tr(lang, "Wrong answers", "Các câu sai"),
                                 wrong.len()
                             ))
-                            .size(13.0)
-                            .strong()
+                            .size(theme::FONT_BODY)
+                            .strong().family(theme::semibold_family())
                             .color(theme::TEXT),
                         );
                         ui.add_space(2.0);
@@ -479,8 +483,8 @@ impl App {
                             };
                             let btn = theme::primary_button(
                                 RichText::new(label)
-                                    .strong()
-                                    .color(Color32::from_rgb(24, 18, 6)),
+                                    .strong().family(theme::semibold_family())
+                                    .color(theme::ON_ACCENT),
                             );
                             if ui
                                 .add(btn)
@@ -587,10 +591,10 @@ fn feedback_detail(
             lines.join("\n")
         }
     };
-    RichText::new(text).size(13.5).color(theme::TEXT)
+    RichText::new(text).size(theme::FONT_BODY).color(theme::TEXT)
 }
 
-/// Compact wrong-answer card: question ↔ chosen ↔ answer.
+/// Compact wrong-answer card: question → chosen → answer.
 fn wrong_card(
     ui: &mut egui::Ui,
     lang: Lang,
@@ -602,15 +606,15 @@ fn wrong_card(
     egui::Frame::NONE
         .fill(theme::BG_CARD)
         .stroke(Stroke::new(1.0, theme::BORDER))
-        .corner_radius(7)
+        .corner_radius(theme::RADIUS_SM)
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 ui.label(
                     RichText::new(format!("#{n}"))
-                        .size(12.0)
-                        .strong()
+                        .size(theme::FONT_META)
+                        .strong().family(theme::semibold_family())
                         .color(theme::ERR_COLOR),
                 );
                 let q = match &res.question {
@@ -623,7 +627,7 @@ fn wrong_card(
                         format!("{} {name}", tr(lang, "Place dot:", "Đặt điểm:"))
                     }
                 };
-                ui.label(RichText::new(q).size(12.5).strong().color(theme::TEXT));
+                ui.label(RichText::new(q).size(theme::FONT_META).strong().family(theme::semibold_family()).color(theme::TEXT));
             });
             ui.add_space(3.0);
             let (chosen_txt, answer_txt) = match &res.question {
@@ -654,23 +658,23 @@ fn wrong_card(
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(
-                    RichText::new(format!("{}:", tr(lang, "Chosen", "Đã chọn")))
-                        .size(11.5)
+                    RichText::new(format!("{}:", tr(lang, "Your answer", "Bạn chọn")))
+                        .size(theme::FONT_MICRO)
                         .color(theme::TEXT_DIM),
                 );
-                ui.label(RichText::new(chosen_txt).size(12.0).color(theme::ERR_COLOR));
-                ui.label(RichText::new("↔").size(11.5).color(theme::TEXT_DIM));
+                ui.label(RichText::new(chosen_txt).size(theme::FONT_META).color(theme::ERR_COLOR));
+                ui.label(RichText::new("→").size(theme::FONT_MICRO).color(theme::TEXT_DIM));
                 ui.label(
-                    RichText::new(format!("{}:", tr(lang, "Answer", "Đáp án")))
-                        .size(11.5)
+                    RichText::new(format!("{}:", tr(lang, "Correct", "Đúng")))
+                        .size(theme::FONT_MICRO)
                         .color(theme::TEXT_DIM),
                 );
-                ui.label(RichText::new(answer_txt).size(12.0).color(theme::OK_COLOR));
+                ui.label(RichText::new(answer_txt).size(theme::FONT_META).color(theme::OK_COLOR));
             });
             if res.timed_out {
                 ui.label(
                     RichText::new(tr(lang, "(timed out)", "(hết giờ)"))
-                        .size(11.0)
+                        .size(theme::FONT_MICRO)
                         .color(theme::ACCENT),
                 );
             }

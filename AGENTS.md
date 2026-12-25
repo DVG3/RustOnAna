@@ -37,3 +37,4 @@ RustOnAna is a Rust desktop 3D anatomy viewer/study app (eframe/egui + custom wg
 - Renderer is render-on-demand keyed on `SceneState::revision`; any new scene mutation must call `touch()` (see `anatomy-core/src/state.rs`) or the GPU pass is skipped. Picking is CPU raycasting in `anatomy-app`, not a GPU id-buffer.
 - UI strings are bilingual inline via `theme::tr(lang, en, vi)`; there is no external string table. Windows fonts are loaded from `C:\Windows\Fonts` if present (silently falls back).
 - `store.json` is written under `%APPDATA%/RustOnAna/` (falls back to `./rustonana_store.json`).
+- UI styling uses semantic tokens/helpers in `crates/anatomy-app/src/theme.rs` and painted icons in `src/icons.rs`; see `DESIGN.md` before changing UI. Avoid raw color literals, ad-hoc radii/sizes, and Unicode/emoji glyphs as icons.

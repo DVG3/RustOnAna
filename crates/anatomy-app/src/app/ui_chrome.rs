@@ -1,12 +1,14 @@
-//! Top toolbar and the left study sidebar: search, system chips, filters,
+//! Top toolbar and the left study sidebar: search, filters, mode tabs,
 //! breadcrumb and the virtualized taxonomy tree.
 
-use super::{App, NavMode, Tool, reset_scene};
+use super::{App, NavMode, Tool};
+use crate::icons::{self, Icon};
 use crate::theme::{self, tr};
 use crate::tree::{self, TreeRow};
 use anatomy_core::Lang;
 use eframe::egui::{
-    self, Align, Color32, CursorIcon, Layout, RichText, ScrollArea, Stroke, Vec2,
+    self, Align, Color32, CursorIcon, FontFamily, FontId, Layout, RichText, ScrollArea, Stroke,
+    UiBuilder, Vec2,
 };
 
 enum TreeAction {
@@ -21,69 +23,78 @@ impl App {
         let lang = self.lang;
         let compact = ui.available_width() < 980.0;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = if compact { 4.0 } else { 6.0 };
+            ui.spacing_mut().item_spacing.x = if compact { 6.0 } else { 10.0 };
             ui.label(
                 RichText::new("RustOnAna")
-                    .size(if compact { 16.0 } else { 18.0 })
+                    .size(theme::FONT_TITLE)
                     .strong()
-                    .color(theme::ACCENT),
+                    .family(theme::semibold_family())
+                    .color(theme::TEXT),
             );
             if !compact {
                 ui.label(
-                    RichText::new(tr(lang, "3D Anatomy", "Giải phẫu 3D"))
-                        .size(12.0)
+                    RichText::new(tr(lang, "3D anatomy atlas", "Atlas giải phẫu 3D"))
+                        .size(theme::FONT_META)
                         .color(theme::TEXT_DIM),
                 );
             }
-            ui.add_space(if compact { 2.0 } else { 8.0 });
-            ui.separator();
-            ui.add_space(if compact { 2.0 } else { 6.0 });
 
             let exam = self.exam_active();
-            for tool in Tool::ALL {
-                let allowed = !exam || matches!(tool, Tool::Select | Tool::Knife);
-                let active = self.tool == tool;
-                let fg = if active {
-                    Color32::from_rgb(24, 18, 6)
-                } else if allowed {
-                    theme::TEXT
-                } else {
-                    theme::TEXT_DIM
-                };
-                let text = if compact {
-                    tool.glyph().to_string()
-                } else {
-                    format!("{}  {}", tool.glyph(), tool.label(lang))
-                };
-                let btn = egui::Button::new(RichText::new(text).size(13.0).strong().color(fg))
-                    .fill(if active { theme::ACCENT } else { theme::BG_CARD })
-                    .stroke(Stroke::new(
-                        1.0,
-                        if active { theme::ACCENT_SOFT } else { theme::BORDER },
-                    ))
-                    .corner_radius(7)
-                    .min_size(Vec2::new(if compact { 32.0 } else { 0.0 }, 30.0));
-                let resp = ui
-                    .add_enabled(allowed, btn)
-                    .on_hover_text(format!("{}  ({})", tool.label(lang), tool.hint(lang)));
-                if resp.clicked() {
-                    self.set_tool(tool);
-                }
-            }
+            let tools: &[Tool] = if exam {
+                &[Tool::Select, Tool::Knife]
+            } else {
+                &Tool::ALL
+            };
+            egui::Frame::NONE
+                .fill(theme::BG_DEEP)
+                .stroke(Stroke::new(1.0, theme::BORDER))
+                .corner_radius(theme::RADIUS_MD)
+                .inner_margin(egui::Margin::same(3))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.horizontal(|ui| {
+                        for &tool in tools {
+                            let active = self.tool == tool;
+                            let resp = theme::tool_button(
+                                ui,
+                                tool.icon(),
+                                tool.label(lang),
+                                active,
+                                true,
+                                compact,
+                            )
+                            .on_hover_text(format!(
+                                "{} ({})  —  {}",
+                                tool.label(lang),
+                                tool.glyph(),
+                                tool.hint(lang)
+                            ));
+                            if resp.clicked() {
+                                self.set_tool(tool);
+                            }
+                        }
+                    });
+                });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(exam) = &self.exam {
-                    let finished = exam.session.phase == crate::exam::Phase::Finished;
+                ui.spacing_mut().item_spacing.x = if compact { 4.0 } else { 6.0 };
+
+                if self.exam.is_some() {
+                    let finished = self
+                        .exam
+                        .as_ref()
+                        .is_some_and(|e| e.session.phase == crate::exam::Phase::Finished);
                     let label = if finished {
                         tr(lang, "Back to study", "Quay lại học")
                     } else {
                         tr(lang, "Exit exam", "Thoát bài thi")
                     };
-                    let btn = egui::Button::new(RichText::new(label).strong().color(theme::TEXT))
-                        .fill(Color32::from_rgb(70, 32, 36))
-                        .stroke(Stroke::new(1.0, theme::ERR_COLOR))
-                        .corner_radius(7)
-                        .min_size(Vec2::new(0.0, 30.0));
+                    let btn = theme::danger_button(
+                        RichText::new(label)
+                            .strong()
+                            .family(theme::semibold_family())
+                            .color(theme::TEXT),
+                    );
                     if ui.add(btn).clicked() {
                         if finished {
                             self.exit_exam();
@@ -91,11 +102,23 @@ impl App {
                             exam.exit_confirm = true;
                         }
                     }
+                    if let Some(exam) = &self.exam {
+                        let total = exam.session.total_questions();
+                        let index = (exam.session.index + 1).min(total);
+                        ui.label(
+                            RichText::new(format!("{index} / {total}"))
+                                .size(theme::FONT_META)
+                                .strong()
+                                .family(theme::semibold_family())
+                                .color(theme::ACCENT_SOFT),
+                        );
+                    }
                 } else {
                     let start = theme::primary_button(
                         RichText::new(tr(lang, "Exam", "Kiểm tra"))
                             .strong()
-                            .color(Color32::from_rgb(24, 18, 6)),
+                            .family(theme::semibold_family())
+                            .color(theme::ON_ACCENT),
                     );
                     if ui
                         .add(start)
@@ -108,57 +131,70 @@ impl App {
                     {
                         self.exam_dialog_open = true;
                     }
-                    let settings_hint = tr(
-                        lang,
-                        "Render settings (colors, performance, contours, cavity darkening, contrast)",
-                        "Cài đặt hiển thị (màu, hiệu năng, viền nét, làm tối hốc, độ tương phản)",
-                    );
-                    if compact {
-                        if ui
-                            .button(RichText::new("⚙").size(15.0))
-                            .on_hover_text(settings_hint)
-                            .clicked()
-                        {
-                            self.show_settings = true;
-                        }
-                    } else if ui
-                        .button(tr(lang, "Settings", "Cài đặt"))
-                        .on_hover_text(settings_hint)
-                        .clicked()
+
+                    if theme::icon_button(
+                        ui,
+                        Icon::PanelRight,
+                        28.0,
+                        theme::TEXT_DIM,
+                        self.inspector_open,
+                        true,
+                    )
+                    .on_hover_text(tr(lang, "Toggle details panel", "Bật/tắt bảng chi tiết"))
+                    .clicked()
                     {
+                        self.inspector_open = !self.inspector_open;
+                    }
+
+                    let more = theme::icon_button(
+                        ui,
+                        Icon::More,
+                        28.0,
+                        theme::TEXT_DIM,
+                        false,
+                        true,
+                    )
+                    .on_hover_text(tr(lang, "More", "Thêm"));
+                    let mut open_settings = false;
+                    let mut open_about = false;
+                    egui::Popup::menu(&more).show(|ui| {
+                        ui.set_min_width(164.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let settings = ui.add(
+                            egui::Button::new(
+                                RichText::new(tr(lang, "Settings", "Cài đặt"))
+                                    .size(theme::FONT_BODY),
+                            )
+                            .frame(false)
+                            .min_size(Vec2::new(150.0, 28.0)),
+                        );
+                        if settings.clicked() {
+                            open_settings = true;
+                            ui.close();
+                        }
+                        let about = ui.add(
+                            egui::Button::new(
+                                RichText::new(tr(lang, "About", "Giới thiệu"))
+                                    .size(theme::FONT_BODY),
+                            )
+                            .frame(false)
+                            .min_size(Vec2::new(150.0, 28.0)),
+                        );
+                        if about.clicked() {
+                            open_about = true;
+                            ui.close();
+                        }
+                    });
+                    if open_settings {
                         self.show_settings = true;
                     }
-                    let about_hint = tr(
-                        lang,
-                        "About this app and model credits",
-                        "Thông tin ứng dụng và bản quyền mô hình",
-                    );
-                    if compact {
-                        if ui
-                            .button(RichText::new("ⓘ").size(15.0))
-                            .on_hover_text(about_hint)
-                            .clicked()
-                        {
-                            self.show_about = true;
-                        }
-                    } else if ui
-                        .button(tr(lang, "About", "Giới thiệu"))
-                        .on_hover_text(about_hint)
-                        .clicked()
-                    {
+                    if open_about {
                         self.show_about = true;
                     }
                 }
 
                 let lang_label = if lang == Lang::Vi { "VI" } else { "EN" };
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new(lang_label).strong().color(theme::ACCENT_SOFT))
-                            .fill(theme::ACCENT_DARK)
-                            .stroke(Stroke::new(1.0, theme::ACCENT))
-                            .corner_radius(7)
-                            .min_size(Vec2::new(36.0, 30.0)),
-                    )
+                if theme::ghost_button(ui, None, lang_label, false, true)
                     .on_hover_text(tr(
                         lang,
                         "Switch language (English / Tiếng Việt)",
@@ -169,110 +205,22 @@ impl App {
                     self.lang = self.lang.toggle();
                     self.save_store();
                 }
-
-                if let Some(exam) = &self.exam {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} / {}",
-                            (exam.session.index + 1).min(exam.session.total_questions()),
-                            exam.session.total_questions()
-                        ))
-                        .size(12.5)
-                        .strong()
-                        .color(theme::ACCENT_SOFT),
-                    );
-                } else {
-                    let reset_hint = tr(
-                        lang,
-                        "Reset camera and show every anatomy structure (reference helpers stay hidden)",
-                        "Đặt lại camera và hiện toàn bộ cấu trúc giải phẫu (ẩn đường/mặt phẳng tham chiếu)",
-                    );
-                    let reset_clicked = if compact {
-                        ui.button(RichText::new("⟲").size(15.0))
-                            .on_hover_text(reset_hint)
-                            .clicked()
-                    } else {
-                        ui.button(tr(lang, "Reset view", "Đặt lại góc nhìn"))
-                            .on_hover_text(reset_hint)
-                            .clicked()
-                    };
-                    if reset_clicked {
-                        self.cam.reset();
-                        if let Some(data) = self.data.as_ref() {
-                            reset_scene(data.anatomy(), &mut self.scene);
-                        } else {
-                            self.scene.show_all();
-                            self.scene.select(None);
-                        }
-                        self.reapply_levels_after_reset();
-                    }
-                    if !compact {
-                        if let Some(data) = &self.data {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} · {:.2}M △",
-                                    data.pack.anatomy.structures.len(),
-                                    data.total_triangles as f64 / 1_000_000.0
-                                ))
-                                .size(11.5)
-                                .color(theme::TEXT_DIM),
-                            );
-                        }
-                    }
-                }
             });
         });
     }
 
     pub fn ui_sidebar(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
-
-        // ---- display mode: Tree ⇄ Levels -----------------------------------
         let has_levels = self
             .data
             .as_ref()
             .map(|d| d.anatomy().has_detail_levels())
             .unwrap_or(false);
-        ui.horizontal(|ui| {
-            if ui
-                .selectable_label(
-                    self.nav_mode == NavMode::Tree,
-                    RichText::new(tr(lang, "Tree", "Cây phân loại")).size(12.0),
-                )
-                .clicked()
-                && self.nav_mode != NavMode::Tree
-            {
-                self.nav_mode = NavMode::Tree;
-                self.save_store();
-            }
-            let lvl_resp = ui
-                .add_enabled_ui(has_levels, |ui| {
-                    ui.selectable_label(
-                        self.nav_mode == NavMode::Levels,
-                        RichText::new(tr(lang, "Levels", "Mức độ chi tiết")).size(12.0),
-                    )
-                })
-                .inner;
-            let lvl_resp = if has_levels {
-                lvl_resp
-            } else {
-                lvl_resp.on_hover_text(tr(
-                    lang,
-                    "This pack has no detail-level data",
-                    "Gói này chưa có dữ liệu mức độ chi tiết",
-                ))
-            };
-            if lvl_resp.clicked() && self.nav_mode != NavMode::Levels {
-                self.nav_mode = NavMode::Levels;
-                self.save_store();
-            }
-        });
-        ui.add_space(2.0);
 
         // ---- search box ---------------------------------------------------
         ui.horizontal(|ui| {
             let has_text = !self.search_query.is_empty();
-            let width = ui.available_width() - if has_text { 30.0 } else { 0.0 };
+            let width = ui.available_width() - if has_text { 24.0 } else { 0.0 };
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.search_query)
                     .hint_text(tr(lang, "Search structures (EN / VI)…", "Tìm cấu trúc (EN / VI)…"))
@@ -281,142 +229,178 @@ impl App {
             if resp.changed() {
                 self.search_dirty = true;
             }
-            if has_text && ui.small_button("✕").clicked() {
+            if has_text
+                && theme::icon_button(ui, Icon::Close, 20.0, theme::TEXT_DIM, false, true).clicked()
+            {
                 self.search_query.clear();
                 self.search_dirty = true;
             }
         });
+        ui.add_space(6.0);
 
-        // ---- Levels mode: detail panel (search results stay available) ------
-        if self.nav_mode == NavMode::Levels {
-            if !self.search_query.trim().is_empty() {
-                self.ui_search_results(ui);
-            } else {
-                self.ui_levels_panel(ui);
-            }
-            return;
-        }
-
-        // ---- system chips -------------------------------------------------
-        let systems: Vec<(u16, String)> = match &self.data {
-            Some(d) => d
-                .anatomy()
-                .systems
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (i as u16, s.name(lang).to_string()))
-                .collect(),
-            None => Vec::new(),
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
-            for (i, name) in systems {
-                let sel = self.filter_systems.contains(&i);
-                let btn = egui::Button::new(
-                    RichText::new(name)
-                        .size(11.5)
-                        .color(if sel { theme::ACCENT_SOFT } else { theme::TEXT_DIM }),
-                )
-                .fill(if sel { theme::ACCENT_DARK } else { theme::BG_CARD })
-                .stroke(Stroke::new(1.0, if sel { theme::ACCENT } else { theme::BORDER }))
-                .corner_radius(12)
-                .min_size(Vec2::new(0.0, 22.0));
-                if ui.add(btn).clicked() {
-                    if sel {
-                        self.filter_systems.remove(&i);
-                    } else {
-                        self.filter_systems.insert(i);
-                    }
-                    self.search_dirty = true;
-                }
-            }
-        });
-
-        // ---- filters ------------------------------------------------------
+        // ---- mode switch + filters toggle ---------------------------------
         ui.horizontal(|ui| {
-            if ui
-                .checkbox(
-                    &mut self.only_visible,
-                    RichText::new(tr(lang, "Only visible structures", "Chỉ cấu trúc đang hiện")).size(12.0),
-                )
-                .changed()
-            {
-                self.search_dirty = true;
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let cur = match self.depth_limit {
-                    0 => tr(lang, "Full", "Đầy đủ").to_string(),
-                    n => n.to_string(),
-                };
-                egui::ComboBox::from_id_salt("depth_select")
-                    .width(118.0)
-                    .selected_text(
-                        RichText::new(format!("{}: {}", tr(lang, "Depth", "Độ sâu"), cur)).size(12.0),
-                    )
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.depth_limit, 0, tr(lang, "Full tree", "Toàn bộ cây"));
-                        for d in 1..=5usize {
-                            ui.selectable_value(&mut self.depth_limit, d, format!("{d}"));
+            egui::Frame::NONE
+                .fill(theme::BG_DEEP)
+                .stroke(Stroke::new(1.0, theme::BORDER))
+                .corner_radius(theme::RADIUS_MD)
+                .inner_margin(egui::Margin::same(3))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.horizontal(|ui| {
+                        if theme::segment_button(
+                            ui,
+                            tr(lang, "Tree", "Cây phân loại"),
+                            self.nav_mode == NavMode::Tree,
+                            true,
+                        )
+                        .clicked()
+                            && self.nav_mode != NavMode::Tree
+                        {
+                            self.nav_mode = NavMode::Tree;
+                            self.save_store();
+                        }
+                        let lvl_resp = theme::segment_button(
+                            ui,
+                            tr(lang, "Levels", "Mức độ chi tiết"),
+                            self.nav_mode == NavMode::Levels,
+                            has_levels,
+                        );
+                        let lvl_resp = if has_levels {
+                            lvl_resp
+                        } else {
+                            lvl_resp.on_hover_text(tr(
+                                lang,
+                                "This pack has no detail-level data",
+                                "Gói này chưa có dữ liệu mức độ chi tiết",
+                            ))
+                        };
+                        if lvl_resp.clicked() && self.nav_mode != NavMode::Levels {
+                            self.nav_mode = NavMode::Levels;
+                            self.save_store();
                         }
                     });
-            });
+                });
+            if self.nav_mode == NavMode::Tree {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let active_count = self.filter_systems.len()
+                        + usize::from(self.only_visible)
+                        + usize::from(self.depth_limit > 0);
+                    let label = if active_count > 0 {
+                        format!("{} · {}", tr(lang, "Filters", "Bộ lọc"), active_count)
+                    } else {
+                        tr(lang, "Filters", "Bộ lọc").to_owned()
+                    };
+                    if theme::ghost_button(
+                        ui,
+                        Some(Icon::Filter),
+                        &label,
+                        self.filters_open,
+                        true,
+                    )
+                    .on_hover_text(tr(
+                        lang,
+                        "Show or hide filters",
+                        "Hiện hoặc ẩn bộ lọc",
+                    ))
+                    .clicked()
+                    {
+                        self.filters_open = !self.filters_open;
+                    }
+                });
+            }
         });
 
-        // ---- breadcrumb of selected structure ------------------------------
-        if let Some(sel) = self.scene.selected {
-            if let Some(data) = self.data.as_ref() {
-                let anatomy = data.anatomy();
-                if let Some(s) = anatomy.structures.get(sel as usize) {
-                    let path: Vec<(u32, String)> = anatomy
-                        .node_path(s.node)
-                        .into_iter()
-                        .map(|n| (n, anatomy.node_name(n, lang)))
-                        .collect();
-                    let sname = anatomy.structure_name(sel, lang);
-                    let mut expand_node: Option<u32> = None;
-                    egui::Frame::NONE
-                        .fill(theme::BG_CARD)
-                        .corner_radius(7)
-                        .inner_margin(egui::Margin::symmetric(8, 6))
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(3.0, 2.0);
-                                for (node, name) in &path {
-                                    let r = ui.add(
-                                        egui::Button::new(
-                                            RichText::new(name).size(11.0).color(theme::TEXT_DIM),
-                                        )
-                                        .frame(false)
-                                        .small(),
-                                    );
-                                    if r.clicked() {
-                                        expand_node = Some(*node);
-                                    }
-                                    ui.label(RichText::new("›").size(11.0).color(theme::TEXT_DIM));
-                                }
-                                ui.label(
-                                    RichText::new(&sname)
-                                        .size(11.5)
-                                        .strong()
-                                        .color(theme::ACCENT_SOFT),
-                                );
-                            });
-                        });
-                    if let Some(n) = expand_node {
-                        tree::expand_ancestors(anatomy, n, &mut self.tree_expanded);
-                    }
-                }
-            }
-        }
-
-        ui.add_space(2.0);
-        ui.separator();
-
-        // ---- search results or tree ----------------------------------------
         if !self.search_query.trim().is_empty() {
+            ui.add_space(6.0);
             self.ui_search_results(ui);
             return;
         }
+
+        if self.nav_mode == NavMode::Levels {
+            ui.add_space(6.0);
+            self.ui_levels_panel(ui);
+            return;
+        }
+
+        if self.filters_open {
+            ui.add_space(6.0);
+            self.ui_filters_panel(ui);
+        }
+
+        ui.add_space(6.0);
+
+        // ---- breadcrumb in a fixed-height slot (no tree jump) -------------
+        let mut expand_node: Option<u32> = None;
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), 24.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                if let Some(sel) = self.scene.selected {
+                    if let Some(data) = self.data.as_ref() {
+                        let anatomy = data.anatomy();
+                        if let Some(s) = anatomy.structures.get(sel as usize) {
+                            let path: Vec<String> = anatomy
+                                .node_path(s.node)
+                                .into_iter()
+                                .map(|n| anatomy.node_name(n, lang))
+                                .collect();
+                            let sname = anatomy.structure_name(sel, lang);
+                            let full_path = if path.is_empty() {
+                                sname.clone()
+                            } else {
+                                format!("{} / {}", path.join(" / "), sname)
+                            };
+                            let short = if path.len() > 2 {
+                                format!(
+                                    "… / {} / {} / {}",
+                                    path[path.len() - 2],
+                                    path[path.len() - 1],
+                                    sname
+                                )
+                            } else {
+                                full_path.clone()
+                            };
+                            let resp = ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new(short)
+                                            .size(theme::FONT_MICRO)
+                                            .color(theme::TEXT_DIM),
+                                    )
+                                    .sense(egui::Sense::click())
+                                    .truncate(),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(format!(
+                                    "{}\n{}",
+                                    full_path,
+                                    tr(lang, "Click to reveal in tree", "Nhấp để hiện trong cây")
+                                ));
+                            if resp.clicked() {
+                                expand_node = Some(s.node);
+                            }
+                        }
+                    }
+                } else {
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "No structure selected",
+                            "Chưa chọn cấu trúc",
+                        ))
+                        .size(theme::FONT_MICRO)
+                        .color(theme::TEXT_FAINT),
+                    );
+                }
+            },
+        );
+        if let Some(n) = expand_node {
+            if let Some(data) = self.data.as_ref() {
+                tree::expand_ancestors(data.anatomy(), n, &mut self.tree_expanded);
+            }
+        }
+        ui.separator();
 
         // ---- taxonomy tree -------------------------------------------------
         let Some(data) = self.data.as_ref() else {
@@ -439,8 +423,9 @@ impl App {
         ScrollArea::vertical()
             .id_salt("taxonomy_tree")
             .auto_shrink([false, false])
-            .show_rows(ui, 25.0, rows.len(), |ui, range| {
+            .show_rows(ui, 28.0, rows.len(), |ui, range| {
                 for i in range {
+                    let row_width = ui.available_width();
                     match rows[i] {
                         TreeRow::Node {
                             node,
@@ -460,79 +445,123 @@ impl App {
                                 .copied()
                                 .unwrap_or((0, 0));
                             let is_root = depth == 0;
-                            ui.scope(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
-                                ui.horizontal(|ui| {
-                                    ui.add_space(2.0 + depth as f32 * 13.0);
-                                    if has_children {
-                                        let arrow = if expanded { "▾" } else { "▸" };
-                                        let r = ui.add(
-                                            egui::Button::new(
-                                                RichText::new(arrow)
-                                                    .size(11.0)
-                                                    .color(theme::TEXT_DIM),
-                                            )
-                                            .frame(false)
-                                            .min_size(Vec2::new(16.0, 18.0)),
-                                        );
-                                        if r.clicked() {
-                                            actions.push(TreeAction::ToggleExpand(node));
-                                        }
-                                    } else {
-                                        ui.add_space(18.0);
-                                    }
-                                    let glyph = if total == 0 || vis == 0 {
-                                        "○"
-                                    } else if vis == total {
-                                        "◉"
-                                    } else {
-                                        "◐"
-                                    };
-                                    let gc = if total > 0 && vis == total {
-                                        theme::INFO_COLOR
-                                    } else {
-                                        theme::TEXT_DIM
-                                    };
-                                    let er = ui
-                                        .add(
-                                            egui::Button::new(RichText::new(glyph).size(11.5).color(gc))
-                                                .frame(false)
-                                                .min_size(Vec2::new(16.0, 18.0)),
-                                        )
-                                        .on_hover_text(tr(
-                                            lang,
-                                            "Click to show / hide this folder",
-                                            "Nhấp để hiện / ẩn thư mục này",
-                                        ));
-                                    if er.clicked() {
-                                        actions.push(TreeAction::SetNodeVisible(node, vis != total));
-                                    }
-                                    let color = if is_root {
-                                        theme::ACCENT_SOFT
-                                    } else {
-                                        theme::TEXT
-                                    };
-                                    let label = if flat && has_children {
-                                        format!("{name}  ({count} ⋯)")
-                                    } else {
-                                        format!("{name}  ({count})")
-                                    };
-                                    let lr = ui
-                                        .add(
-                                            egui::Label::new(
-                                                RichText::new(label)
-                                                    .size(if is_root { 13.5 } else { 12.5 })
-                                                    .strong()
-                                                    .color(color),
-                                            )
-                                            .sense(egui::Sense::click())
-                                            .truncate(),
-                                        )
-                                        .on_hover_cursor(CursorIcon::PointingHand);
-                                    if lr.clicked() && has_children {
-                                        actions.push(TreeAction::ToggleExpand(node));
-                                    }
-                                });
+                            let (rect, _) = ui.allocate_exact_size(
+                                Vec2::new(row_width, 28.0),
+                                egui::Sense::hover(),
+                            );
+                            let row_hovered = ui.rect_contains_pointer(rect);
+                            if row_hovered {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    egui::CornerRadius::same(theme::RADIUS_SM),
+                                    theme::BG_HOVER,
+                                );
+                            }
+                            let mut row = ui.new_child(
+                                UiBuilder::new()
+                                    .max_rect(rect.shrink2(Vec2::new(3.0, 0.0)))
+                                    .layout(Layout::left_to_right(Align::Center)),
+                            );
+                            row.spacing_mut().item_spacing.x = 3.0;
+                            row.add_space(2.0 + depth as f32 * 13.0);
+                            if has_children {
+                                let arrow = if expanded {
+                                    Icon::ChevronDown
+                                } else {
+                                    Icon::ChevronRight
+                                };
+                                if theme::icon_button(
+                                    &mut row,
+                                    arrow,
+                                    18.0,
+                                    theme::TEXT_DIM,
+                                    false,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    actions.push(TreeAction::ToggleExpand(node));
+                                }
+                            } else {
+                                row.add_space(18.0);
+                            }
+                            let fully_visible = total > 0 && vis == total;
+                            let state_icon = if total == 0 || vis == 0 {
+                                Icon::EyeOff
+                            } else if fully_visible {
+                                Icon::Eye
+                            } else {
+                                Icon::CircleHalf
+                            };
+                            if total > 0 && (!fully_visible || row_hovered) {
+                                let gc = if vis == 0 {
+                                    theme::TEXT_FAINT
+                                } else if fully_visible {
+                                    theme::TEXT_DIM
+                                } else {
+                                    theme::INFO_COLOR
+                                };
+                                if theme::icon_button(
+                                    &mut row,
+                                    state_icon,
+                                    18.0,
+                                    gc,
+                                    false,
+                                    true,
+                                )
+                                .on_hover_text(tr(
+                                    lang,
+                                    "Click to show / hide this folder",
+                                    "Nhấp để hiện / ẩn thư mục này",
+                                ))
+                                .clicked()
+                                {
+                                    actions.push(TreeAction::SetNodeVisible(node, vis != total));
+                                }
+                            } else {
+                                row.add_space(18.0);
+                            }
+                            let color = if is_root {
+                                theme::ACCENT_SOFT
+                            } else {
+                                theme::TEXT
+                            };
+                            let mut rich = RichText::new(name)
+                                .size(if is_root {
+                                    theme::FONT_BODY
+                                } else {
+                                    theme::FONT_META
+                                })
+                                .strong()
+                                .color(color);
+                            if is_root {
+                                rich = rich.family(theme::semibold_family());
+                            }
+                            let count_w = 46.0;
+                            let name_w = (row.available_width() - count_w).max(40.0);
+                            let lr = row
+                                .add_sized(
+                                    [name_w, 20.0],
+                                    egui::Label::new(rich)
+                                        .sense(egui::Sense::click())
+                                        .truncate(),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            if lr.clicked() && has_children {
+                                actions.push(TreeAction::ToggleExpand(node));
+                            }
+                            let count_text = if flat && has_children {
+                                format!("({count} …)")
+                            } else {
+                                format!("({count})")
+                            };
+                            row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(count_text)
+                                        .size(theme::FONT_MICRO)
+                                        .monospace()
+                                        .color(theme::TEXT_FAINT),
+                                );
                             });
                         }
                         TreeRow::Structure { id, depth, .. } => {
@@ -547,65 +576,91 @@ impl App {
                             let selected = self.scene.selected == Some(id);
                             let visible = self.scene.is_visible(id);
                             let variant = s.variant;
-                            ui.scope(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
-                                ui.horizontal(|ui| {
-                                    ui.add_space(2.0 + depth as f32 * 13.0);
-                                    ui.add_space(18.0);
-                                    let glyph = if visible { "◉" } else { "○" };
-                                    let gc = if visible {
-                                        theme::INFO_COLOR
-                                    } else {
-                                        theme::TEXT_DIM
-                                    };
-                                    let er = ui
-                                        .add(
-                                            egui::Button::new(RichText::new(glyph).size(11.0).color(gc))
-                                                .frame(false)
-                                                .min_size(Vec2::new(16.0, 18.0)),
-                                        )
-                                        .on_hover_text(tr(lang, "Show / hide", "Hiện / ẩn"));
-                                    if er.clicked() {
-                                        actions.push(TreeAction::ToggleVisible(id));
-                                    }
-                                    let text_color = if selected {
-                                        theme::ACCENT_SOFT
-                                    } else if !visible {
-                                        theme::TEXT_DIM
-                                    } else if variant {
-                                        Color32::from_rgb(196, 181, 253)
-                                    } else {
-                                        theme::TEXT
-                                    };
-                                    let mut rich = RichText::new(name).size(12.5).color(text_color);
-                                    if selected {
-                                        rich = rich.strong();
-                                    }
-                                    let lr = ui
-                                        .add(
-                                            egui::Label::new(rich)
-                                                .sense(egui::Sense::click())
-                                                .truncate(),
-                                        )
-                                        .on_hover_cursor(CursorIcon::PointingHand);
-                                    if lr.hovered() {
-                                        hovered = Some(id);
-                                    }
-                                    if lr.clicked() {
-                                        actions.push(TreeAction::Select(id, false));
-                                    }
-                                    if lr.double_clicked() {
-                                        actions.push(TreeAction::Select(id, true));
-                                    }
-                                    if variant {
-                                        ui.label(
-                                            RichText::new("var")
-                                                .size(9.5)
-                                                .color(Color32::from_rgb(167, 139, 250)),
-                                        );
-                                    }
-                                });
-                            });
+                            let (rect, _) = ui.allocate_exact_size(
+                                Vec2::new(row_width, 28.0),
+                                egui::Sense::hover(),
+                            );
+                            let row_hovered = ui.rect_contains_pointer(rect);
+                            if selected {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    egui::CornerRadius::same(theme::RADIUS_SM),
+                                    theme::ACCENT_DARK,
+                                );
+                            } else if row_hovered {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    egui::CornerRadius::same(theme::RADIUS_SM),
+                                    theme::BG_HOVER,
+                                );
+                            }
+                            let mut row = ui.new_child(
+                                UiBuilder::new()
+                                    .max_rect(rect.shrink2(Vec2::new(3.0, 0.0)))
+                                    .layout(Layout::left_to_right(Align::Center)),
+                            );
+                            row.spacing_mut().item_spacing.x = 3.0;
+                            row.add_space(2.0 + depth as f32 * 13.0);
+                            row.add_space(18.0);
+                            if !visible || row_hovered {
+                                let state_icon = if visible { Icon::Eye } else { Icon::EyeOff };
+                                let gc = if visible {
+                                    theme::TEXT_DIM
+                                } else {
+                                    theme::TEXT_FAINT
+                                };
+                                if theme::icon_button(
+                                    &mut row,
+                                    state_icon,
+                                    18.0,
+                                    gc,
+                                    false,
+                                    true,
+                                )
+                                .on_hover_text(tr(lang, "Show / hide", "Hiện / ẩn"))
+                                .clicked()
+                                {
+                                    actions.push(TreeAction::ToggleVisible(id));
+                                }
+                            } else {
+                                row.add_space(18.0);
+                            }
+                            let text_color = if selected {
+                                theme::ACCENT_SOFT
+                            } else if !visible {
+                                theme::TEXT_DIM
+                            } else if variant {
+                                theme::VARIANT_COLOR
+                            } else {
+                                theme::TEXT
+                            };
+                            let mut rich =
+                                RichText::new(name).size(theme::FONT_META).color(text_color);
+                            if selected {
+                                rich = rich.strong().family(theme::semibold_family());
+                            }
+                            let var_w = if variant { 34.0 } else { 0.0 };
+                            let name_w = (row.available_width() - var_w).max(40.0);
+                            let lr = row
+                                .add_sized(
+                                    [name_w, 20.0],
+                                    egui::Label::new(rich)
+                                        .sense(egui::Sense::click())
+                                        .truncate(),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            if row_hovered {
+                                hovered = Some(id);
+                            }
+                            if lr.clicked() {
+                                actions.push(TreeAction::Select(id, false));
+                            }
+                            if lr.double_clicked() {
+                                actions.push(TreeAction::Select(id, true));
+                            }
+                            if variant {
+                                theme::tag(&mut row, "var", theme::VARIANT_COLOR);
+                            }
                         }
                     }
                 }
@@ -638,25 +693,188 @@ impl App {
         }
     }
 
+    fn ui_filters_panel(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        let systems: Vec<(u16, String)> = match &self.data {
+            Some(d) => d
+                .anatomy()
+                .systems
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (i as u16, s.name(lang).to_string()))
+                .collect(),
+            None => Vec::new(),
+        };
+        egui::Frame::NONE
+            .fill(theme::BG_DEEP)
+            .stroke(Stroke::new(1.0, theme::BORDER))
+            .corner_radius(theme::RADIUS_MD)
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr(lang, "Systems", "Hệ cơ quan"))
+                            .size(theme::FONT_MICRO)
+                            .strong()
+                            .family(theme::semibold_family())
+                            .color(theme::TEXT_DIM),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let active_count = self.filter_systems.len()
+                            + usize::from(self.only_visible)
+                            + usize::from(self.depth_limit > 0);
+                        if active_count > 0
+                            && ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(tr(lang, "Clear", "Xoá lọc"))
+                                            .size(theme::FONT_MICRO)
+                                            .color(theme::TEXT_DIM),
+                                    )
+                                    .frame(false)
+                                    .small(),
+                                )
+                                .on_hover_text(tr(
+                                    lang,
+                                    "Clear all filters",
+                                    "Xoá tất cả bộ lọc",
+                                ))
+                                .clicked()
+                        {
+                            self.filter_systems.clear();
+                            self.only_visible = false;
+                            self.depth_limit = 0;
+                            self.search_dirty = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                    for (i, name) in systems {
+                        let sel = self.filter_systems.contains(&i);
+                        let btn = egui::Button::new(
+                            RichText::new(name)
+                                .size(theme::FONT_MICRO)
+                                .color(if sel { theme::ACCENT_SOFT } else { theme::TEXT_DIM }),
+                        )
+                        .fill(if sel { theme::ACCENT_DARK } else { theme::BG_CARD })
+                        .stroke(Stroke::new(
+                            1.0,
+                            if sel { theme::ACCENT } else { theme::BORDER },
+                        ))
+                        .corner_radius(theme::RADIUS_SM)
+                        .min_size(Vec2::new(0.0, 24.0));
+                        if ui.add(btn).clicked() {
+                            if sel {
+                                self.filter_systems.remove(&i);
+                            } else {
+                                self.filter_systems.insert(i);
+                            }
+                            self.search_dirty = true;
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .checkbox(
+                            &mut self.only_visible,
+                            RichText::new(tr(
+                                lang,
+                                "Only visible structures",
+                                "Chỉ cấu trúc đang hiện",
+                            ))
+                            .size(theme::FONT_META),
+                        )
+                        .changed()
+                    {
+                        self.search_dirty = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let current = depth_label(lang, self.depth_limit);
+                        egui::ComboBox::from_id_salt("depth_select")
+                            .width(136.0)
+                            .selected_text(
+                                RichText::new(format!(
+                                    "{}: {}",
+                                    tr(lang, "Depth", "Độ sâu"),
+                                    current
+                                ))
+                                .size(theme::FONT_META),
+                            )
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.depth_limit,
+                                    0,
+                                    depth_label(lang, 0),
+                                );
+                                for d in 1..=5usize {
+                                    ui.selectable_value(
+                                        &mut self.depth_limit,
+                                        d,
+                                        depth_label(lang, d),
+                                    );
+                                }
+                            });
+                    });
+                });
+            });
+    }
+
     fn ui_search_results(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         self.refresh_search();
+        let query = self.search_query.trim().to_owned();
+        if self.search_results.is_empty() {
+            ui.add_space(20.0);
+            ui.vertical_centered(|ui| {
+                let _ = icons::show(ui, Icon::Search, 26.0, theme::TEXT_FAINT);
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(tr(
+                        lang,
+                        "No matching structures",
+                        "Không tìm thấy cấu trúc",
+                    ))
+                    .size(theme::FONT_BODY)
+                    .strong()
+                    .family(theme::semibold_family())
+                    .color(theme::TEXT_DIM),
+                );
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(tr(
+                            lang,
+                            "Try another term, or clear filters to widen the search.",
+                            "Thử từ khoá khác hoặc xoá bộ lọc để tìm rộng hơn.",
+                        ))
+                        .size(theme::FONT_META)
+                        .color(theme::TEXT_FAINT),
+                    )
+                    .wrap(),
+                );
+            });
+            return;
+        }
         ui.label(
             RichText::new(format!(
                 "{} {}",
                 self.search_results.len(),
                 tr(lang, "results", "kết quả")
             ))
-            .size(11.5)
+            .size(theme::FONT_MICRO)
             .color(theme::TEXT_DIM),
         );
+        ui.add_space(2.0);
         let hits = self.search_results.clone();
         let mut pick: Option<(u32, bool)> = None;
         ScrollArea::vertical()
             .id_salt("search_results")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.spacing_mut().item_spacing.y = 4.0;
                 for hit in &hits {
                     let Some(data) = self.data.as_ref() else {
                         break;
@@ -666,7 +884,7 @@ impl App {
                         continue;
                     };
                     let name = anatomy.structure_name(hit.structure, lang);
-                    let sys: String = s
+                    let systems: String = s
                         .systems
                         .iter()
                         .filter_map(|&i| anatomy.systems.get(i as usize))
@@ -674,31 +892,91 @@ impl App {
                         .collect::<Vec<_>>()
                         .join(" · ");
                     let selected = self.scene.selected == Some(hit.structure);
-                    let color = if selected {
-                        theme::ACCENT_SOFT
-                    } else if !self.scene.is_visible(hit.structure) {
-                        theme::TEXT_DIM
+                    let visible = self.scene.is_visible(hit.structure);
+                    let row_width = ui.available_width();
+                    let (rect, row_resp) = ui.allocate_exact_size(
+                        Vec2::new(row_width, 44.0),
+                        egui::Sense::click(),
+                    );
+                    let row_hovered = row_resp.hovered() || ui.rect_contains_pointer(rect);
+                    let row_resp = if row_hovered {
+                        row_resp.on_hover_cursor(CursorIcon::PointingHand)
                     } else {
-                        theme::TEXT
+                        row_resp
                     };
-                    let prefix = if selected { "● " } else { "" };
-                    let resp = ui
-                        .add(
+                    let painter = ui.painter();
+                    if selected {
+                        painter.rect_filled(
+                            rect,
+                            egui::CornerRadius::same(theme::RADIUS_SM),
+                            theme::ACCENT_DARK,
+                        );
+                    } else if row_hovered {
+                        painter.rect_filled(
+                            rect,
+                            egui::CornerRadius::same(theme::RADIUS_SM),
+                            theme::BG_HOVER,
+                        );
+                    }
+                    {
+                        let mut child = ui.new_child(
+                            UiBuilder::new()
+                                .max_rect(rect.shrink2(Vec2::new(8.0, 4.0)))
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        child.spacing_mut().item_spacing.y = 1.0;
+                        let base_color = if selected {
+                            theme::ACCENT_SOFT
+                        } else if !visible {
+                            theme::TEXT_DIM
+                        } else {
+                            theme::TEXT
+                        };
+                        let base_font = if selected {
+                            theme::semibold_font(theme::FONT_BODY)
+                        } else {
+                            FontId::new(theme::FONT_BODY, FontFamily::Proportional)
+                        };
+                        let match_color = if selected {
+                            theme::TEXT
+                        } else {
+                            theme::ACCENT_SOFT
+                        };
+                        let job = highlight_job(
+                            &name,
+                            &query,
+                            base_font,
+                            base_color,
+                            match_color,
+                        );
+                        child.add(egui::Label::new(job).truncate());
+                        let mut sub = if visible {
+                            systems
+                        } else {
+                            format!("{} · {}", systems, tr(lang, "hidden", "đang ẩn"))
+                        };
+                        if s.variant {
+                            sub = format!(
+                                "{} · {}",
+                                sub,
+                                tr(lang, "variant", "biến thể")
+                            );
+                        }
+                        child.add(
                             egui::Label::new(
-                                RichText::new(format!("{prefix}{name}")).size(13.0).color(color),
+                                RichText::new(sub)
+                                    .size(theme::FONT_MICRO)
+                                    .color(theme::TEXT_FAINT),
                             )
-                            .sense(egui::Sense::click())
-                            .wrap(),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand);
-                    if resp.clicked() {
+                            .truncate(),
+                        );
+                    }
+                    if row_resp.clicked() {
                         pick = Some((hit.structure, false));
                     }
-                    if resp.double_clicked() {
+                    if row_resp.double_clicked() {
                         pick = Some((hit.structure, true));
                     }
-                    ui.label(RichText::new(&sys).size(10.5).color(theme::TEXT_DIM));
-                    ui.add_space(2.0);
                 }
             });
         if let Some((id, focus)) = pick {
@@ -750,47 +1028,35 @@ impl App {
                 .collect()
         };
 
-        ui.label(
-            RichText::new(tr(lang, "Detail levels", "Mức độ chi tiết"))
-                .size(13.0)
-                .strong(),
+        theme::section_label(ui, tr(lang, "Detail levels", "Mức độ chi tiết"));
+        ui.add_space(3.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(tr(
+                    lang,
+                    "Choose how much of each system to show, from Hidden to Full. Shared with the tree and the Knife/Fade/Isolate tools.",
+                    "Chọn mức hiển thị cho từng hệ cơ quan, từ Ẩn đến Đầy đủ. Dùng chung với cây phân loại và Dao mổ/Làm mờ/Cô lập.",
+                ))
+                .size(theme::FONT_MICRO)
+                .color(theme::TEXT_DIM),
+            )
+            .wrap(),
         );
-        ui.label(
-            RichText::new(tr(
-                lang,
-                "0 = hidden, 1 = overview, 5 = full. Shared with Tree mode and Knife/Fade/Isolate.",
-                "0 = ẩn hệ, 1 = khái quát, 5 = đầy đủ. Dùng chung với Cây phân loại và Dao mổ/Làm mờ/Cô lập.",
-            ))
-            .size(11.0)
-            .color(theme::TEXT_DIM),
-        );
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .small_button(tr(lang, "Off L0", "Tắt L0"))
-                .clicked()
-            {
-                self.set_all_system_levels(0);
-            }
-            if ui
-                .small_button(tr(lang, "Basic L1", "Cơ bản L1"))
-                .clicked()
-            {
-                self.set_all_system_levels(1);
-            }
-            if ui
-                .small_button(tr(lang, "Medium L3", "Trung bình L3"))
-                .clicked()
-            {
-                self.set_all_system_levels(3);
-            }
-            if ui
-                .small_button(tr(lang, "Full L5", "Đầy đủ L5"))
-                .clicked()
-            {
-                self.set_all_system_levels(5);
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for (level, en, vi) in [
+                (0u8, "Hide all", "Ẩn tất cả"),
+                (1, "Overview", "Khái quát"),
+                (3, "Standard", "Tiêu chuẩn"),
+                (5, "Full detail", "Đầy đủ"),
+            ] {
+                if ui.small_button(tr(lang, en, vi)).clicked() {
+                    self.set_all_system_levels(level);
+                }
             }
         });
+        ui.add_space(4.0);
         ui.separator();
 
         let mut change: Option<(usize, u8)> = None;
@@ -798,41 +1064,127 @@ impl App {
             .id_salt("levels_panel")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
                 for (si, name, cum, total) in &rows {
                     let cur = self.system_level(*si);
                     let cur_idx = cur.clamp(0, 5) as usize;
                     let visible_count = if cur_idx == 0 { 0 } else { cum[cur_idx - 1] };
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [112.0, 18.0],
-                            egui::Label::new(
-                                RichText::new(name).size(11.5).color(theme::TEXT),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(format!("L{} · {}/{}", cur, visible_count, total));
-                        let text_w = 78.0;
-                        let slider_w = (ui.available_width() - text_w).max(70.0);
-                        let mut level = cur;
-                        let resp = ui.add_sized(
-                            [slider_w, 18.0],
-                            egui::Slider::new(&mut level, 0..=5)
-                                .show_value(false)
-                                .step_by(1.0),
+                        let value = format!(
+                            "{} · {}/{}",
+                            level_name(lang, cur),
+                            visible_count,
+                            total
                         );
-                        if resp.changed() && level != cur {
-                            change = Some((*si, level));
-                        }
-                        ui.label(
-                            RichText::new(format!("L{} · {}/{}", cur, visible_count, total))
-                                .size(10.0)
-                                .color(theme::TEXT_DIM),
+                        let value_w = 104.0;
+                        let name_w = (ui.available_width() - value_w - 4.0).max(100.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(name_w, 18.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(name)
+                                            .size(theme::FONT_META)
+                                            .color(theme::TEXT),
+                                    )
+                                    .truncate(),
+                                );
+                            },
                         );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(value)
+                                    .size(theme::FONT_MICRO)
+                                    .color(theme::TEXT_DIM),
+                            );
+                        });
                     });
+                    let mut level = cur;
+                    let slider_w = ui.available_width().max(80.0);
+                    let resp = ui.add_sized(
+                        [slider_w, 18.0],
+                        egui::Slider::new(&mut level, 0..=5)
+                            .show_value(false)
+                            .step_by(1.0),
+                    );
+                    if resp.changed() && level != cur {
+                        change = Some((*si, level));
+                    }
                 }
             });
         if let Some((si, lvl)) = change {
             self.set_system_level(si, lvl);
         }
     }
+}
+
+fn level_name(lang: Lang, level: u8) -> &'static str {
+    match level.clamp(0, 5) {
+        0 => tr(lang, "Hidden", "Ẩn"),
+        1 => tr(lang, "Overview", "Khái quát"),
+        2 => tr(lang, "Simplified", "Đơn giản"),
+        3 => tr(lang, "Standard", "Tiêu chuẩn"),
+        4 => tr(lang, "Detailed", "Chi tiết"),
+        _ => tr(lang, "Full", "Đầy đủ"),
+    }
+}
+
+fn depth_label(lang: Lang, depth: usize) -> String {
+    if depth == 0 {
+        tr(lang, "Full tree", "Toàn bộ cây").to_owned()
+    } else if lang == Lang::Vi {
+        format!("{depth} cấp")
+    } else if depth == 1 {
+        "1 level".to_owned()
+    } else {
+        format!("{depth} levels")
+    }
+}
+
+fn highlight_job(
+    text: &str,
+    query: &str,
+    base_font: FontId,
+    base_color: Color32,
+    match_color: Color32,
+) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let base_fmt = TextFormat {
+        font_id: base_font,
+        color: base_color,
+        ..Default::default()
+    };
+    let mut job = LayoutJob::default();
+    let needle = query.trim().to_lowercase();
+    if !needle.is_empty() {
+        let lower = text.to_lowercase();
+        if let Some(start) = lower.find(&needle) {
+            let end = start + needle.len();
+            if end <= text.len()
+                && text.is_char_boundary(start)
+                && text.is_char_boundary(end)
+            {
+                if start > 0 {
+                    job.append(&text[..start], 0.0, base_fmt.clone());
+                }
+                job.append(
+                    &text[start..end],
+                    0.0,
+                    TextFormat {
+                        font_id: theme::semibold_font(theme::FONT_BODY),
+                        color: match_color,
+                        ..Default::default()
+                    },
+                );
+                if end < text.len() {
+                    job.append(&text[end..], 0.0, base_fmt);
+                }
+                return job;
+            }
+        }
+    }
+    job.append(text, 0.0, base_fmt);
+    job
 }

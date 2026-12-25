@@ -3,47 +3,21 @@
 
 use super::{App, ExamPrompt};
 use crate::exam;
+use crate::icons::Icon;
 use crate::store::{ExamPreset, Landmark, PoolMode, TimerMode};
 use crate::theme::{self, tr};
 use crate::tree::{self, TreeRow, Tri};
 use anatomy_core::{Anatomy, Lang};
-use eframe::egui::{
-    self, Align, Color32, Key, Layout, RichText, ScrollArea, Stroke, TextEdit, Vec2,
-};
+use eframe::egui::{self, Align, Key, Layout, RichText, ScrollArea, TextEdit, Vec2};
 use std::collections::HashSet;
 
 fn modal_header(ui: &mut egui::Ui, lang: Lang, title: &str) -> bool {
-    let mut close = false;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).size(19.0).strong().color(theme::TEXT));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("✕").size(14.0).color(theme::TEXT_DIM))
-                        .frame(false)
-                        .min_size(Vec2::new(26.0, 26.0)),
-                )
-                .on_hover_text(tr(lang, "Close", "Đóng"))
-                .clicked()
-            {
-                close = true;
-            }
-        });
-    });
-    ui.add_space(2.0);
-    ui.separator();
-    ui.add_space(6.0);
-    close
+    theme::dialog_header(ui, title, tr(lang, "Close", "Đóng"))
 }
 
 fn section_title(ui: &mut egui::Ui, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .size(12.0)
-            .strong()
-            .color(theme::ACCENT_SOFT),
-    );
-    ui.add_space(2.0);
+    theme::section_label(ui, text);
+    ui.add_space(3.0);
 }
 
 /// Checkbox list of candidate region nodes; `selected` holds the picked ids.
@@ -63,7 +37,7 @@ fn region_grid(
             if candidates.is_empty() {
                 ui.label(
                     RichText::new(tr(lang, "No regions available", "Không có vùng nào"))
-                        .size(12.0)
+                        .size(theme::FONT_META)
                         .color(theme::TEXT_DIM),
                 );
                 return;
@@ -74,7 +48,7 @@ fn region_grid(
                     let mut on = selected.contains(&r);
                     let name = anatomy.node_name(r, lang);
                     if ui
-                        .checkbox(&mut on, RichText::new(name).size(12.5))
+                        .checkbox(&mut on, RichText::new(name).size(theme::FONT_META))
                         .changed()
                     {
                         if on {
@@ -122,16 +96,18 @@ fn confirm_buttons(
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let btn = if danger {
-                egui::Button::new(RichText::new(ok_label).strong().color(theme::ERR_COLOR))
-                    .fill(Color32::from_rgb(60, 26, 30))
-                    .stroke(Stroke::new(1.0, theme::ERR_COLOR))
-                    .corner_radius(7)
-                    .min_size(Vec2::new(0.0, 32.0))
+                theme::danger_button(
+                    RichText::new(ok_label)
+                        .strong()
+                        .family(theme::semibold_family())
+                        .color(theme::ERR_COLOR),
+                )
             } else {
                 theme::primary_button(
                     RichText::new(ok_label)
                         .strong()
-                        .color(Color32::from_rgb(24, 18, 6)),
+                        .family(theme::semibold_family())
+                        .color(theme::ON_ACCENT),
                 )
             };
             if ui.add_enabled(ok_enabled, btn).clicked() {
@@ -198,7 +174,7 @@ impl App {
             ui.set_width(modal_w);
 
             // ---- header ---------------------------------------------------
-            if modal_header(ui, lang, tr(lang, "Exam setup", "Thiết lập bài kiểm tra")) {
+            if modal_header(ui, lang, tr(lang, "New exam", "Bài kiểm tra mới")) {
                 action = SetupAction::Close;
             }
 
@@ -206,7 +182,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(tr(lang, "Preset", "Mẫu đề"))
-                        .size(12.5)
+                        .size(theme::FONT_META)
                         .color(theme::TEXT_DIM),
                 );
                 let selected_text = if preset_sel >= 0 {
@@ -219,7 +195,7 @@ impl App {
                 };
                 egui::ComboBox::from_id_salt("exam_preset_combo")
                     .width(260.0)
-                    .selected_text(RichText::new(selected_text).size(13.0))
+                    .selected_text(RichText::new(selected_text).size(theme::FONT_BODY))
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut preset_sel,
@@ -249,13 +225,12 @@ impl App {
                         action = SetupAction::Rename;
                     }
                     if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(tr(lang, "Delete", "Xoá")).color(theme::ERR_COLOR),
-                            )
-                            .fill(Color32::from_rgb(48, 24, 28))
-                            .stroke(Stroke::new(1.0, Color32::from_rgb(120, 50, 55))),
-                        )
+                        .add(theme::danger_button(
+                            RichText::new(tr(lang, "Delete", "Xoá"))
+                                .strong()
+                                .family(theme::semibold_family())
+                                .color(theme::ERR_COLOR),
+                        ))
                         .clicked()
                     {
                         action = SetupAction::Delete;
@@ -269,8 +244,8 @@ impl App {
                         "A saved preset cannot be overwritten — use “Save as…” to keep your changes.",
                         "Không ghi đè mẫu đề đã lưu — dùng “Lưu thành…” để giữ thay đổi.",
                     ))
-                    .size(11.5)
-                    .color(theme::ACCENT),
+                    .size(theme::FONT_MICRO)
+                    .color(theme::ACCENT_SOFT),
                 );
             }
             if preset_sel != match preset_idx {
@@ -288,34 +263,27 @@ impl App {
                 .max_height(body_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    // ---- mode switch --------------------------------------
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(tr(lang, "Question pool", "Nguồn câu hỏi"))
-                                .size(12.5)
-                                .color(theme::TEXT_DIM),
-                        );
-                        for (mode, label) in [
-                            (PoolMode::System, tr(lang, "System", "Theo hệ cơ quan")),
-                            (PoolMode::Specification, tr(lang, "Specification", "Theo cây cấu trúc")),
-                        ] {
-                            let on = cfg.mode == mode;
-                            let btn = egui::Button::new(
-                                RichText::new(label)
-                                    .size(13.0)
-                                    .strong()
-                                    .color(if on { theme::ACCENT_SOFT } else { theme::TEXT }),
-                            )
-                            .fill(if on { theme::ACCENT_DARK } else { theme::BG_CARD })
-                            .stroke(Stroke::new(1.0, if on { theme::ACCENT } else { theme::BORDER }))
-                            .corner_radius(7)
-                            .min_size(Vec2::new(0.0, 28.0));
-                            if ui.add(btn).clicked() && !on {
-                                action = SetupAction::ToggleMode(mode);
+                    // ---- question source -------------------------------
+                    theme::section_label(ui, tr(lang, "Question pool", "Nguồn câu hỏi"));
+                    ui.add_space(4.0);
+                    theme::segmented_frame().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for (mode, label) in [
+                                (PoolMode::System, tr(lang, "By system", "Theo hệ cơ quan")),
+                                (
+                                    PoolMode::Specification,
+                                    tr(lang, "By structure tree", "Theo cây cấu trúc"),
+                                ),
+                            ] {
+                                let on = cfg.mode == mode;
+                                if theme::segment_button(ui, label, on, true).clicked() && !on {
+                                    action = SetupAction::ToggleMode(mode);
+                                }
                             }
-                        }
+                        });
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
 
                     match cfg.mode {
                         PoolMode::System => {
@@ -331,7 +299,7 @@ impl App {
                                     let mut on = cfg.systems.contains(&idx);
                                     let name = sys.name(lang);
                                     if ui
-                                        .checkbox(&mut on, RichText::new(name).size(13.0))
+                                        .checkbox(&mut on, RichText::new(name).size(theme::FONT_BODY))
                                         .changed()
                                     {
                                         clicked = Some(idx);
@@ -366,7 +334,7 @@ impl App {
                                         "Pick at least one system to build the question pool.",
                                         "Chọn ít nhất một hệ cơ quan để tạo danh sách câu hỏi.",
                                     ))
-                                    .size(12.5)
+                                    .size(theme::FONT_META)
                                     .color(theme::TEXT_DIM),
                                 );
                             } else if systems.len() == 1 {
@@ -461,7 +429,7 @@ impl App {
                                                 "Every region of this system is shared with the other selected systems.",
                                                 "Mọi vùng của hệ này đều dùng chung với các hệ đã chọn.",
                                             ))
-                                            .size(11.5)
+                                            .size(theme::FONT_MICRO)
                                             .color(theme::TEXT_DIM),
                                         );
                                     } else {
@@ -529,23 +497,25 @@ impl App {
                                                 ui.horizontal(|ui| {
                                                     ui.add_space(2.0 + *depth as f32 * 14.0);
                                                     if *has_children {
-                                                        let arrow = if *expanded { "▾" } else { "▸" };
-                                                        if ui
-                                                            .add(
-                                                                egui::Button::new(
-                                                                    RichText::new(arrow)
-                                                                        .size(11.0)
-                                                                        .color(theme::TEXT_DIM),
-                                                                )
-                                                                .frame(false)
-                                                                .min_size(Vec2::new(16.0, 20.0)),
-                                                            )
-                                                            .clicked()
+                                                        let arrow = if *expanded {
+                                                            Icon::ChevronDown
+                                                        } else {
+                                                            Icon::ChevronRight
+                                                        };
+                                                        if theme::icon_button(
+                                                            ui,
+                                                            arrow,
+                                                            18.0,
+                                                            theme::TEXT_DIM,
+                                                            false,
+                                                            true,
+                                                        )
+                                                        .clicked()
                                                         {
                                                             expand_node = Some(node);
                                                         }
                                                     } else {
-                                                        ui.add_space(16.0);
+                                                        ui.add_space(18.0);
                                                     }
                                                     let resp = ui
                                                         .add(
@@ -565,24 +535,30 @@ impl App {
                                                         .copied()
                                                         .unwrap_or(0);
                                                     let is_root = *depth == 0;
+                                                    let mut rich = RichText::new(format!(
+                                                        "{}  ({}/{})",
+                                                        anatomy.node_name(node, lang),
+                                                        cc,
+                                                        count
+                                                    ))
+                                                    .size(if is_root {
+                                                        theme::FONT_BODY
+                                                    } else {
+                                                        theme::FONT_META
+                                                    })
+                                                    .strong()
+                                                    .color(if is_root {
+                                                        theme::ACCENT_SOFT
+                                                    } else {
+                                                        theme::TEXT
+                                                    });
+                                                    if is_root {
+                                                        rich = rich.family(theme::semibold_family());
+                                                    }
                                                     let lr = ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(format!(
-                                                                "{}  ({}/{})",
-                                                                anatomy.node_name(node, lang),
-                                                                cc,
-                                                                count
-                                                            ))
-                                                            .size(if is_root { 13.0 } else { 12.5 })
-                                                            .strong()
-                                                            .color(if is_root {
-                                                                theme::ACCENT_SOFT
-                                                            } else {
-                                                                theme::TEXT
-                                                            }),
-                                                        )
-                                                        .sense(egui::Sense::click())
-                                                        .truncate(),
+                                                        egui::Label::new(rich)
+                                                            .sense(egui::Sense::click())
+                                                            .truncate(),
                                                     );
                                                     if lr.clicked() && *has_children {
                                                         expand_node = Some(node);
@@ -609,9 +585,9 @@ impl App {
                                                     let mut rich = RichText::new(anatomy.structure_name(
                                                         id, lang,
                                                     ))
-                                                    .size(12.5)
+                                                    .size(theme::FONT_META)
                                                     .color(if variant {
-                                                        Color32::from_rgb(196, 181, 253)
+                                                        theme::VARIANT_COLOR
                                                     } else {
                                                         theme::TEXT
                                                     });
@@ -628,12 +604,10 @@ impl App {
                                                             Some((s.slug.clone(), !on));
                                                     }
                                                     if variant {
-                                                        ui.label(
-                                                            RichText::new("var")
-                                                                .size(9.5)
-                                                                .color(Color32::from_rgb(
-                                                                    167, 139, 250,
-                                                                )),
+                                                        theme::tag(
+                                                            ui,
+                                                            "var",
+                                                            theme::VARIANT_COLOR,
                                                         );
                                                     }
                                                 });
@@ -674,7 +648,7 @@ impl App {
                                 "Include variant structures",
                                 "Bao gồm cấu trúc biến thể",
                             ))
-                            .size(12.5),
+                            .size(theme::FONT_META),
                         )
                         .on_hover_text(tr(
                             lang,
@@ -689,73 +663,76 @@ impl App {
                             &mut cfg.include_landmarks,
                             RichText::new(format!(
                                 "{} ({})",
-                                tr(
-                                    lang,
-                                    "Include structure-landmarks",
-                                    "Bao gồm điểm mốc dạng cấu trúc"
-                                ),
+                                tr(lang, "Include exam spots", "Bao gồm điểm thi"),
                                 n_landmarks
                             ))
-                            .size(12.5),
+                            .size(theme::FONT_META),
                         )
                         .on_hover_text(tr(
                             lang,
-                            "Landmarks created with type “As structure” become click-the-spot questions.",
-                            "Điểm mốc loại “Dạng cấu trúc” sẽ thành câu hỏi nhấp đúng vị trí.",
+                            "Exam spots created from landmarks become click-the-spot questions.",
+                            "Điểm mốc loại “Điểm thi” sẽ thành câu hỏi nhấp đúng vị trí.",
                         ));
                     });
 
-                    // penalty ratio: shown as 1/N and percent of body height
-                    ui.add_space(4.0);
+                    // penalty ratio: shown as percent of body height plus cm
+                    ui.add_space(8.0);
                     let mut inv = if cfg.penalty_ratio > 1e-4 {
                         (1.0 / cfg.penalty_ratio).round() as i32
                     } else {
                         100
                     };
                     inv = inv.clamp(5, 100);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(tr(
-                                lang,
-                                "Landmark tolerance",
-                                "Dung sai điểm mốc",
-                            ))
-                            .size(12.5)
+                    ui.label(
+                        RichText::new(tr(lang, "Landmark tolerance", "Dung sai điểm mốc"))
+                            .size(theme::FONT_BODY)
+                            .strong()
+                            .family(theme::semibold_family())
                             .color(theme::TEXT),
-                        );
-                        if ui
-                            .add(egui::Slider::new(&mut inv, 5..=100).suffix(""))
-                            .on_hover_text(tr(
-                                lang,
-                                "Correct if the placed dot is closer than body_height / N to the landmark.",
-                                "Đúng nếu điểm đặt cách điểm mốc ít hơn chiều cao cơ thể / N.",
-                            ))
-                            .changed()
-                        {
-                            cfg.penalty_ratio = 1.0 / inv as f32;
-                        }
-                        let ratio = 1.0 / inv as f32;
-                        let cm = anatomy.body_height_m * ratio * 100.0;
-                        ui.label(
-                            RichText::new(format!(
-                                "1/{inv}  =  {:.1}%  ≈  {:.0} cm  ({:.2})",
-                                ratio * 100.0,
-                                cm,
-                                ratio
-                            ))
-                            .size(12.0)
-                            .color(theme::ACCENT_SOFT),
-                        );
-                    });
+                    );
+                    ui.add_space(2.0);
+                    ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(160.0);
+                    if ui
+                        .add(egui::Slider::new(&mut inv, 5..=100).show_value(false))
+                        .on_hover_text(tr(
+                            lang,
+                            "Correct if the placed dot is closer than body height / N to the landmark.",
+                            "Đúng nếu điểm đặt cách điểm mốc ít hơn chiều cao cơ thể / N.",
+                        ))
+                        .changed()
+                    {
+                        cfg.penalty_ratio = 1.0 / inv as f32;
+                    }
+                    let ratio = 1.0 / inv as f32;
+                    let cm = anatomy.body_height_m * ratio * 100.0;
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {:.1}% {} (≈ {:.0} cm)",
+                            tr(lang, "Within", "Trong"),
+                            ratio * 100.0,
+                            tr(lang, "of body height", "chiều cao cơ thể"),
+                            cm
+                        ))
+                        .size(theme::FONT_META)
+                        .strong()
+                        .family(theme::semibold_family())
+                        .color(theme::ACCENT_SOFT),
+                    );
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "A placed dot counts as correct inside this radius.",
+                            "Điểm đặt trong bán kính này được tính là đúng.",
+                        ))
+                        .size(theme::FONT_MICRO)
+                        .color(theme::TEXT_DIM),
+                    );
 
                     // ---- timer ---------------------------------------------
+                    ui.add_space(8.0);
+                    theme::section_label(ui, tr(lang, "Timer", "Hẹn giờ"));
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(tr(lang, "Timer", "Hẹn giờ"))
-                                .size(12.5)
-                                .color(theme::TEXT),
-                        );
                         egui::ComboBox::from_id_salt("timer_mode_combo")
                             .width(170.0)
                             .selected_text(match cfg.timer_mode {
@@ -789,13 +766,13 @@ impl App {
                                     egui::DragValue::new(&mut cfg.total_seconds)
                                         .range(30..=14400)
                                         .speed(5.0)
-                                        .suffix(" s"),
+                                        .suffix(if lang == Lang::Vi { " giây" } else { " s" }),
                                 );
                                 let m = cfg.total_seconds / 60;
                                 let s = cfg.total_seconds % 60;
                                 ui.label(
                                     RichText::new(format!("{m}:{s:02}"))
-                                        .size(12.0)
+                                        .size(theme::FONT_META)
                                         .color(theme::TEXT_DIM),
                                 );
                             }
@@ -804,7 +781,7 @@ impl App {
                                     egui::DragValue::new(&mut cfg.per_question_seconds)
                                         .range(3..=600)
                                         .speed(1.0)
-                                        .suffix(" s"),
+                                        .suffix(if lang == Lang::Vi { " giây" } else { " s" }),
                                 );
                             }
                         }
@@ -827,10 +804,11 @@ impl App {
                         "{}: {total}   ({} {n_struct} · {} {n_land})",
                         tr(lang, "Questions", "Số câu hỏi"),
                         tr(lang, "structures", "cấu trúc"),
-                        tr(lang, "landmarks", "điểm mốc"),
+                        tr(lang, "exam spots", "điểm thi"),
                     ))
-                    .size(13.0)
+                    .size(theme::FONT_BODY)
                     .strong()
+                    .family(theme::semibold_family())
                     .color(if total > 0 {
                         theme::ACCENT_SOFT
                     } else {
@@ -841,8 +819,8 @@ impl App {
                     let start = theme::primary_button(
                         RichText::new(tr(lang, "Start exam", "Bắt đầu"))
                             .strong()
-                            .size(14.0)
-                            .color(Color32::from_rgb(24, 18, 6)),
+                            .family(theme::semibold_family())
+                            .color(theme::ON_ACCENT),
                     );
                     if ui
                         .add_enabled(total > 0, start)
@@ -944,7 +922,7 @@ impl App {
                 } else {
                     tr(lang, "Preset name", "Tên mẫu đề")
                 })
-                .size(12.0)
+                .size(theme::FONT_META)
                 .color(theme::TEXT_DIM),
             );
             let resp = ui.add(
@@ -959,7 +937,7 @@ impl App {
             if trimmed.is_empty() {
                 ui.label(
                     RichText::new(tr(lang, "Enter a name.", "Hãy nhập tên."))
-                        .size(11.5)
+                        .size(theme::FONT_MICRO)
                         .color(theme::ERR_COLOR),
                 );
             }
@@ -1061,7 +1039,7 @@ impl App {
                         "Thiết lập bài kiểm tra này chưa được lưu thành mẫu đề. Hãy lưu trước khi bắt đầu, hoặc bắt đầu không lưu.",
                     )
                 })
-                .size(13.0)
+                .size(theme::FONT_BODY)
                 .color(theme::TEXT),
             );
             ui.add_space(12.0);
@@ -1079,7 +1057,8 @@ impl App {
                     let b = theme::primary_button(
                         RichText::new(tr(lang, "Save preset…", "Lưu mẫu đề…"))
                             .strong()
-                            .color(Color32::from_rgb(24, 18, 6)),
+                            .family(theme::semibold_family())
+                            .color(theme::ON_ACCENT),
                     );
                     if ui.add(b).clicked() {
                         save = true;
@@ -1130,7 +1109,7 @@ impl App {
                     "Your current answers and progress in this exam session will be lost.",
                     "Các câu trả lời và tiến độ hiện tại của bài kiểm tra sẽ bị mất.",
                 ))
-                .size(13.0)
+                .size(theme::FONT_BODY)
                 .color(theme::TEXT),
             );
             ui.add_space(12.0);

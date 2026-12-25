@@ -3,6 +3,7 @@
 mod app;
 mod data;
 mod exam;
+mod icons;
 mod store;
 mod theme;
 mod tree;
@@ -15,7 +16,7 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("RustOnAna — 3D Anatomy")
+            .with_title("RustOnAna — 3D anatomy atlas")
             .with_app_id("RustOnAna")
             .with_min_inner_size([680.0, 480.0])
             .with_maximized(true),

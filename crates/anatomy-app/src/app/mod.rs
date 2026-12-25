@@ -16,13 +16,14 @@ mod ui_viewport;
 
 use crate::data::Loaded;
 use crate::exam::{self, ExamSession, Phase, Tick};
+use crate::icons::Icon;
 use crate::store::{default_store_path, ExamConfig, Landmark, LandmarkKind, PoolMode, Store};
 use crate::theme::{self, tr};
 use crate::tree;
 use anatomy_core::{Anatomy, Lang, OrbitCamera, SceneState, SearchHit};
 use anatomy_data::LoadedPack;
 use anatomy_render::Renderer;
-use eframe::egui::{self, Key, Margin, RichText};
+use eframe::egui::{self, Align, Key, Layout, Margin, RichText};
 use glam::Vec3;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -46,6 +47,15 @@ impl Tool {
             Tool::Fade => "F",
             Tool::Isolate => "I",
             Tool::Landmark => "L",
+        }
+    }
+    pub fn icon(self) -> Icon {
+        match self {
+            Tool::Select => Icon::Select,
+            Tool::Knife => Icon::Knife,
+            Tool::Fade => Icon::Fade,
+            Tool::Isolate => Icon::Isolate,
+            Tool::Landmark => Icon::Landmark,
         }
     }
     pub fn label(self, lang: Lang) -> &'static str {
@@ -78,6 +88,38 @@ impl Tool {
             Tool::Landmark => tr(lang, "Click a surface to drop a landmark pin", "Nhấp lên bề mặt để ghim điểm mốc"),
         }
     }
+
+    /// One-line usage hint for the viewport status strip.
+    pub fn short_hint(self, lang: Lang) -> &'static str {
+        match self {
+            Tool::Select => tr(
+                lang,
+                "Click to select · Double-click to focus",
+                "Nhấp để chọn · Nhấp đúp để lấy nét",
+            ),
+            Tool::Knife => tr(
+                lang,
+                "Click to hide a structure · Ctrl+Z undo",
+                "Nhấp để ẩn cấu trúc · Ctrl+Z hoàn tác",
+            ),
+            Tool::Fade => tr(
+                lang,
+                "Click to toggle 30% fade",
+                "Nhấp để bật/tắt làm mờ 30%",
+            ),
+            Tool::Isolate => tr(
+                lang,
+                "Click to show only that structure · Esc to exit",
+                "Nhấp để chỉ hiện cấu trúc đó · Esc để thoát",
+            ),
+            Tool::Landmark => tr(
+                lang,
+                "Click a surface to place a landmark pin",
+                "Nhấp lên bề mặt để ghim điểm mốc",
+            ),
+        }
+    }
+
     pub const ALL: [Tool; 5] = [Tool::Select, Tool::Knife, Tool::Fade, Tool::Isolate, Tool::Landmark];
 }
 
@@ -168,14 +210,15 @@ pub fn hide_reference_nodes(anatomy: &Anatomy, scene: &mut SceneState) {
     }
 }
 
-/// Reset the scene to everything visible except the reference helpers, with
-/// no selection / hover / fade / isolate and a fresh knife history. Used by the
-/// study "Reset view" button and by every exam scene reset (start, next
-/// question, review wrong).
+/// Reset the scene to the clean default anatomy view (all systems visible,
+/// helper overlays/fascia/reference nodes hidden), with no selection / hover /
+/// fade / isolate and a fresh knife history. Used by the viewport "Show all"
+/// action and by every exam scene reset (start, next question, review wrong).
 pub fn reset_scene(anatomy: &Anatomy, scene: &mut SceneState) {
     scene.show_all();
     scene.select(None);
     scene.set_hovered(None);
+    apply_default_visibility(anatomy, scene);
     hide_reference_nodes(anatomy, scene);
 }
 
@@ -216,6 +259,10 @@ pub struct App {
     pub search_dirty: bool,
     pub filter_systems: HashSet<u16>,
     pub only_visible: bool,
+    pub filters_open: bool,
+    pub inspector_open: bool,
+    pub inspector_seen_selection: Option<u32>,
+    pub help_open: bool,
 
     // ---- store ---------------------------------------------------------
     pub store: Store,
@@ -303,6 +350,10 @@ impl App {
             search_dirty: true,
             filter_systems: HashSet::new(),
             only_visible: false,
+            filters_open: false,
+            inspector_open: false,
+            inspector_seen_selection: None,
+            help_open: false,
             store,
             store_path,
             show_about: false,
@@ -498,7 +549,7 @@ impl App {
     }
 
     /// Re-apply the current detail-level visibility for every system structure
-    /// (used after Reset view while not in an exam).
+    /// (used after the viewport "Show all" action while not in an exam).
     pub fn reapply_levels_after_reset(&mut self) {
         let Some(data) = self.data.as_ref() else {
             return;
@@ -1015,6 +1066,10 @@ impl App {
             }
             return;
         }
+        if self.help_open && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.help_open = false;
+            return;
+        }
         let (undo, redo) = ctx.input(|i| {
             let m = i.modifiers;
             let undo = m.command && !m.shift && !m.alt && i.key_pressed(Key::Z);
@@ -1229,6 +1284,14 @@ impl eframe::App for App {
             return;
         }
 
+        // Auto-open the inspector when a structure becomes selected, and close
+        // it when the selection is cleared. A manual close stays closed until
+        // the selection changes.
+        if self.exam.is_none() && self.scene.selected != self.inspector_seen_selection {
+            self.inspector_seen_selection = self.scene.selected;
+            self.inspector_open = self.scene.selected.is_some();
+        }
+
         let style = ctx.global_style();
         let avail_w = ui.available_width();
         let compact = avail_w < 1080.0;
@@ -1237,13 +1300,13 @@ impl eframe::App for App {
         } else if avail_w < 1240.0 {
             280.0
         } else {
-            335.0
+            320.0
         };
-        let side_min = if avail_w < 880.0 { 190.0 } else { 250.0 };
-        let side_max = if compact { 360.0 } else { 520.0 };
-        let panel = theme::panel_frame(&style);
+        let side_min = if avail_w < 880.0 { 200.0 } else { 260.0 };
+        let side_max = if compact { 360.0 } else { 480.0 };
+        let top_frame = theme::panel_frame(&style).inner_margin(Margin::symmetric(12, 8));
         egui::Panel::top("topbar")
-            .frame(panel)
+            .frame(top_frame)
             .show(ui, |ui| self.ui_topbar(ui));
 
         let left_frame = theme::panel_frame(&style);
@@ -1261,15 +1324,51 @@ impl eframe::App for App {
                 }
             });
 
-        if self.exam.is_none() && avail_w - side_default * 2.0 > 180.0 {
+        let show_inspector =
+            self.exam.is_none() && self.inspector_open && avail_w - side_default > 220.0;
+        if show_inspector {
+            let right_default = if avail_w < 1240.0 { 280.0 } else { 320.0 };
             let right_frame = theme::panel_frame(&style);
             egui::Panel::right("right_panel")
                 .resizable(true)
-                .default_size(side_default)
-                .min_size(side_min)
-                .max_size(side_max)
+                .default_size(right_default)
+                .min_size(260.0)
+                .max_size(if compact { 360.0 } else { 460.0 })
                 .frame(right_frame)
-                .show(ui, |ui| self.ui_details(ui));
+                .show(ui, |ui| {
+                    let lang = self.lang;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(tr(lang, "Details", "Chi tiết"))
+                                .size(theme::FONT_MICRO)
+                                .strong()
+                                .family(theme::semibold_family())
+                                .color(theme::TEXT_DIM),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if theme::icon_button(
+                                ui,
+                                Icon::Close,
+                                22.0,
+                                theme::TEXT_DIM,
+                                false,
+                                true,
+                            )
+                            .on_hover_text(tr(
+                                lang,
+                                "Close details panel",
+                                "Đóng bảng chi tiết",
+                            ))
+                            .clicked()
+                            {
+                                self.inspector_open = false;
+                            }
+                        });
+                    });
+                    ui.add_space(2.0);
+                    ui.separator();
+                    self.ui_details(ui);
+                });
         }
 
         egui::CentralPanel::default()
@@ -1299,13 +1398,14 @@ impl App {
                     ui.add_space(ui.available_height() * 0.32);
                     ui.label(
                         RichText::new("RustOnAna")
-                            .size(34.0)
-                            .strong()
+                            .size(theme::FONT_HERO)
+                            .strong().family(theme::semibold_family())
+                            .family(theme::semibold_family())
                             .color(theme::ACCENT),
                     );
                     ui.label(
-                        RichText::new(tr(self.lang, "3D Anatomy · Learning Studio", "Giải phẫu 3D · Học tập"))
-                            .size(15.0)
+                        RichText::new(tr(self.lang, "3D anatomy atlas", "Atlas giải phẫu 3D"))
+                            .size(theme::FONT_BODY)
                             .color(theme::TEXT_DIM),
                     );
                     ui.add_space(28.0);

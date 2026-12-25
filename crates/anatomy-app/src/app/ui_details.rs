@@ -1,10 +1,11 @@
-//! Right-hand details panel: selected structure info, quick actions, linked
-//! landmarks and the anatomy note (Wikipedia extract).
+//! Right-hand details inspector: selected structure info, quick actions,
+//! linked landmarks and the anatomy note (Wikipedia extract).
 
 use super::App;
+use crate::icons::{self, Icon};
 use crate::store::LandmarkKind;
 use crate::theme::{self, tr};
-use eframe::egui::{self, Color32, RichText, ScrollArea, Stroke, Vec2};
+use eframe::egui::{self, RichText, ScrollArea, Vec2};
 
 enum Act {
     Focus,
@@ -50,7 +51,7 @@ impl App {
             .into_iter()
             .map(|n| anatomy.node_name(n, lang))
             .collect::<Vec<_>>()
-            .join(" › ");
+            .join(" / ");
         let note = anatomy
             .note_for_structure(sel)
             .map(|n| (n.title.clone(), n.text.clone(), n.source_url.clone()));
@@ -79,20 +80,7 @@ impl App {
     pub fn ui_details(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         let Some(sel) = self.scene.selected else {
-            ui.add_space(ui.available_height() * 0.30);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new("◎").size(34.0).color(theme::TEXT_DIM));
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(tr(
-                        lang,
-                        "Select a structure in the viewport or the tree to see its details and notes.",
-                        "Chọn một cấu trúc trong khung 3D hoặc cây phân loại để xem chi tiết và ghi chú.",
-                    ))
-                    .size(13.0)
-                    .color(theme::TEXT_DIM),
-                );
-            });
+            ui_details_empty(ui, lang);
             return;
         };
         let Some(info) = self.collect_details(sel) else {
@@ -105,57 +93,73 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(&info.name)
-                    .size(19.0)
+                    .size(theme::FONT_TITLE)
                     .strong()
+                    .family(theme::semibold_family())
                     .color(theme::TEXT),
             );
             if info.variant {
-                chip(ui, tr(lang, "variant", "biến thể"), Color32::from_rgb(167, 139, 250));
+                theme::tag(ui, tr(lang, "variant", "biến thể"), theme::VARIANT_COLOR);
             }
             if info.faded {
-                chip(ui, tr(lang, "faded", "đang mờ"), theme::ACCENT);
+                theme::tag(ui, tr(lang, "faded", "đang mờ"), theme::ACCENT);
             }
             if info.isolating {
-                chip(ui, tr(lang, "isolated", "đang cô lập"), theme::INFO_COLOR);
+                theme::tag(ui, tr(lang, "isolated", "đang cô lập"), theme::INFO_COLOR);
             }
         });
 
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
-            for sys in &info.systems {
-                chip(ui, sys, theme::INFO_COLOR);
-            }
-        });
+        if !info.systems.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                for sys in &info.systems {
+                    theme::tag(ui, sys, theme::INFO_COLOR);
+                }
+            });
+        }
         if !info.regions.is_empty() {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(
                     RichText::new(tr(lang, "Regions:", "Vùng:"))
-                        .size(11.5)
+                        .size(theme::FONT_MICRO)
                         .color(theme::TEXT_DIM),
                 );
                 for r in &info.regions {
-                    ui.label(RichText::new(r).size(11.5).color(theme::TEXT));
+                    ui.label(RichText::new(r).size(theme::FONT_MICRO).color(theme::TEXT));
                 }
             });
         }
         ui.add_space(2.0);
         ui.add(
-            egui::Label::new(RichText::new(&info.path).size(11.0).color(theme::TEXT_DIM)).wrap(),
+            egui::Label::new(
+                RichText::new(&info.path)
+                    .size(theme::FONT_MICRO)
+                    .color(theme::TEXT_DIM),
+            )
+            .wrap(),
         );
 
-        // ---- actions ------------------------------------------------------
-        ui.add_space(6.0);
+        // ---- actions: one primary action + compact state toggles ----------
+        ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-            if action_btn(
-                ui,
-                tr(lang, "Focus", "Lấy nét"),
-                tr(lang, "Move the camera to this structure", "Đưa camera tới cấu trúc này"),
-                false,
-            )
-            .clicked()
+            let focus = theme::primary_button(
+                RichText::new(tr(lang, "Focus", "Lấy nét"))
+                    .size(theme::FONT_BODY)
+                    .strong()
+                    .family(theme::semibold_family())
+                    .color(theme::ON_ACCENT),
+            );
+            if ui
+                .add(focus)
+                .on_hover_text(tr(
+                    lang,
+                    "Move the camera to this structure",
+                    "Đưa camera tới cấu trúc này",
+                ))
+                .clicked()
             {
                 act = Some(Act::Focus);
             }
@@ -164,22 +168,32 @@ impl App {
             } else {
                 tr(lang, "Show", "Hiện")
             };
-            if action_btn(
-                ui,
-                hide_label,
-                tr(lang, "Toggle visibility of this structure", "Bật/tắt hiển thị cấu trúc này"),
-                !info.visible,
-            )
-            .clicked()
+            let hide_icon = if info.visible {
+                Icon::EyeOff
+            } else {
+                Icon::Eye
+            };
+            if theme::toggle_button(ui, hide_icon, hide_label, !info.visible)
+                .on_hover_text(tr(
+                    lang,
+                    "Toggle visibility of this structure",
+                    "Bật/tắt hiển thị cấu trúc này",
+                ))
+                .clicked()
             {
                 act = Some(Act::ToggleHide);
             }
-            if action_btn(
+            if theme::toggle_button(
                 ui,
+                Icon::Fade,
                 tr(lang, "Fade 30%", "Mờ 30%"),
-                tr(lang, "Toggle 30% transparency", "Bật/tắt độ trong suốt 30%"),
                 info.faded,
             )
+            .on_hover_text(tr(
+                lang,
+                "Toggle 30% transparency",
+                "Bật/tắt độ trong suốt 30%",
+            ))
             .clicked()
             {
                 act = Some(Act::ToggleFade);
@@ -189,29 +203,29 @@ impl App {
             } else {
                 tr(lang, "Isolate", "Cô lập")
             };
-            if action_btn(
-                ui,
-                iso_label,
-                tr(lang, "Show only this structure", "Chỉ hiện riêng cấu trúc này"),
-                info.isolating,
-            )
-            .clicked()
+            if theme::toggle_button(ui, Icon::Isolate, iso_label, info.isolating)
+                .on_hover_text(tr(
+                    lang,
+                    "Show only this structure",
+                    "Chỉ hiện riêng cấu trúc này",
+                ))
+                .clicked()
             {
                 act = Some(Act::ToggleIsolate);
             }
         });
 
         if !info.landmarks.is_empty() {
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(format!(
+            ui.add_space(10.0);
+            section_label(
+                ui,
+                &format!(
                     "{} ({})",
                     tr(lang, "Landmarks on this structure", "Điểm mốc trên cấu trúc này"),
                     info.landmarks.len()
-                ))
-                .size(11.5)
-                .color(theme::TEXT_DIM),
+                ),
             );
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
                 for (lid, lname, kind) in &info.landmarks {
@@ -219,63 +233,62 @@ impl App {
                         LandmarkKind::Note => theme::INFO_COLOR,
                         LandmarkKind::Structure => theme::ACCENT,
                     };
-                    let label = format!("● {lname}");
-                    let resp = ui
-                        .add(
-                            egui::Button::new(RichText::new(label).size(12.0).color(c))
-                                .fill(theme::BG_CARD)
-                                .corner_radius(7)
-                                .small(),
-                        )
-                        .on_hover_text(tr(
-                            lang,
-                            "Edit landmark",
-                            "Sửa điểm mốc",
-                        ));
-                    if resp.clicked() {
+                    if theme::tag_button(ui, Some(Icon::Dot), lname, c)
+                        .on_hover_text(tr(lang, "Edit landmark", "Sửa điểm mốc"))
+                        .clicked()
+                    {
                         act = Some(Act::EditLandmark(*lid));
                     }
                 }
             });
         }
 
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         ui.separator();
+        ui.add_space(6.0);
 
-        // ---- notes --------------------------------------------------------
+        // ---- note ---------------------------------------------------------
+        section_label(ui, tr(lang, "Note", "Ghi chú"));
+        ui.add_space(4.0);
         if let Some((title, text, source)) = &info.note {
-            ui.add_space(2.0);
             ui.label(
                 RichText::new(title)
-                    .size(14.0)
+                    .size(theme::FONT_BODY)
                     .strong()
-                    .color(theme::ACCENT_SOFT),
+                    .family(theme::semibold_family())
+                    .color(theme::TEXT),
             );
             if let Some(url) = source {
+                ui.add_space(2.0);
                 ui.hyperlink_to(
-                    RichText::new(url.as_str()).size(11.0).color(theme::INFO_COLOR),
+                    RichText::new(tr(lang, "View on Wikipedia", "Xem trên Wikipedia"))
+                        .size(theme::FONT_META)
+                        .color(theme::INFO_COLOR),
                     url.as_str(),
-                );
+                )
+                .on_hover_text(url.as_str());
             }
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             ScrollArea::vertical()
                 .id_salt("note_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.add(
-                        egui::Label::new(RichText::new(text).size(13.0).color(theme::TEXT)).wrap(),
+                        egui::Label::new(
+                            RichText::new(text).size(theme::FONT_BODY).color(theme::TEXT),
+                        )
+                        .wrap(),
                     );
                     ui.add_space(12.0);
                 });
         } else {
-            ui.add_space(6.0);
             ui.label(
                 RichText::new(tr(
                     lang,
                     "No note is available for this structure.",
                     "Chưa có ghi chú cho cấu trúc này.",
                 ))
-                .size(13.0)
+                .size(theme::FONT_BODY)
                 .color(theme::TEXT_DIM),
             );
         }
@@ -291,28 +304,88 @@ impl App {
     }
 }
 
-fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
+fn ui_details_empty(ui: &mut egui::Ui, lang: anatomy_core::Lang) {
+    ui.add_space(ui.available_height() * 0.16);
+    ui.vertical_centered(|ui| {
+        let _ = icons::show(ui, Icon::Crosshair, 30.0, theme::TEXT_FAINT);
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(tr(lang, "No structure selected", "Chưa chọn cấu trúc"))
+                .size(theme::FONT_TITLE)
+                .strong()
+                .family(theme::semibold_family())
+                .color(theme::TEXT),
+        );
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(tr(
+                    lang,
+                    "Click a structure in the 3D view or the tree to read its details and notes.",
+                    "Nhấp một cấu trúc trong khung 3D hoặc cây phân loại để xem chi tiết và ghi chú.",
+                ))
+                .size(theme::FONT_META)
+                .color(theme::TEXT_DIM),
+            )
+            .wrap(),
+        );
+    });
+    ui.add_space(20.0);
     egui::Frame::NONE
         .fill(theme::BG_CARD)
-        .stroke(Stroke::new(1.0, theme::BORDER))
-        .corner_radius(10)
-        .inner_margin(egui::Margin::symmetric(7, 2))
+        .corner_radius(theme::RADIUS_MD)
+        .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).color(color));
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let hints = [
+                (
+                    Icon::Select,
+                    tr(
+                        lang,
+                        "Click to select · double-click to focus",
+                        "Nhấp để chọn · nhấp đúp để lấy nét",
+                    ),
+                ),
+                (
+                    Icon::Knife,
+                    tr(
+                        lang,
+                        "Knife (K): hide a blocking structure",
+                        "Dao mổ (K): ẩn cấu trúc che khuất",
+                    ),
+                ),
+                (
+                    Icon::Landmark,
+                    tr(
+                        lang,
+                        "Landmark (L): drop a study pin on the surface",
+                        "Điểm mốc (L): ghim điểm học tập lên bề mặt",
+                    ),
+                ),
+            ];
+            for (icon, text) in hints {
+                ui.horizontal(|ui| {
+                    let _ = icons::show(ui, icon, 14.0, theme::TEXT_DIM);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(text)
+                                .size(theme::FONT_META)
+                                .color(theme::TEXT_DIM),
+                        )
+                        .wrap(),
+                    );
+                });
+            }
         });
 }
 
-fn action_btn(
-    ui: &mut egui::Ui,
-    label: &str,
-    hint: &str,
-    active: bool,
-) -> egui::Response {
-    let fg = if active { theme::ACCENT_SOFT } else { theme::TEXT };
-    let btn = egui::Button::new(RichText::new(label).size(12.5).color(fg))
-        .fill(if active { theme::ACCENT_DARK } else { theme::BG_CARD })
-        .stroke(Stroke::new(1.0, if active { theme::ACCENT } else { theme::BORDER }))
-        .corner_radius(7)
-        .min_size(Vec2::new(0.0, 28.0));
-    ui.add(btn).on_hover_text(hint)
+fn section_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .size(theme::FONT_MICRO)
+            .strong()
+            .family(theme::semibold_family())
+            .color(theme::TEXT_DIM),
+    );
 }

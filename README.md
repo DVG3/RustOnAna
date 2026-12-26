@@ -37,11 +37,17 @@ Dữ liệu pack mặc định (`za-anatomy`) gồm:
   - Ghi chú giải phẫu, điểm mốc (landmark) dạng ghi chú hoặc dạng cấu trúc để dùng trong bài thi.
   - Nhấp đúp để lấy nét cấu trúc; nhấp đơn để xem chi tiết.
 - **Làm bài kiểm tra**:
+  - **Ba dạng câu hỏi**:
+    - **Tìm cấu trúc** (`Locate`): nhấp cấu trúc đúng trong khung 3D.
+    - **Viết tên** (`Writing`): cấu trúc đích được tô sáng; dùng **Dao mổ** (`K`) ẩn các cấu trúc che khuất rồi gõ tên bằng **tiếng Anh hoặc tiếng Việt** (không phụ thuộc ngôn ngữ giao diện), nhấn `Enter` để nộp. Chấm điểm ngoại tuyến, tất định bằng bộ chấm `anatomy-grader` (không ML/LLM, dưới 1 ms): nhận diện tên tiếng Anh / tiếng Việt / Latinh, viết tắt và từ đồng nghĩa; tha lỗi nhỏ như sai chính tả, thiếu dấu, thiếu bên/cấu trúc loại, thứ tự từ theo chế độ **Tiêu chuẩn** (hiển thị vàng “Được chấp nhận kèm cảnh báo” và vẫn tính đúng); chế độ **Nghiêm ngặt** chỉ chấp nhận đáp án chính xác. Các lỗi nghiêm trọng (sai bên, sai loại cấu trúc, sai bộ phận/đối lập, nhầm cấu trúc khác, thiếu dấu làm đổi nghĩa) luôn bị tính sai.
+    - **Trắc nghiệm** (`Multiple choice`): cấu trúc đích được tô sáng; dùng **Dao mổ** (`K`) để xem, sau đó chọn 1 trong **5 đáp án** (chỉ có 1 đáp án đúng; đáp án nhiễu được chọn theo loại cấu trúc / hệ cơ quan và loại trừ tên trùng nghĩa).
+  - Cấu trúc đích được **bảo vệ khỏi Dao mổ** trong hai dạng Viết tên / Trắc nghiệm; các cấu trúc khác vẫn ẩn được bình thường.
+  - Điểm mốc và thanh khoảng dung sai chỉ áp dụng cho dạng **Tìm cấu trúc**.
   - Nguồn câu hỏi theo **hệ cơ quan** hoặc **cây cấu trúc** (Specification).
   - Chọn nhiều hệ, vùng cơ thể dùng chung / riêng, bao gồm biến thể, điểm mốc dạng cấu trúc.
   - Hẹn giờ không / tổng thời gian / mỗi câu, tỉ lệ trừ điểm, lưu **mẫu đề** (preset).
   - Phản hồi đúng/sai, tô sáng đáp án, xem lại câu sai.
-  - Model tự đặt lại sau mỗi câu (ối ẩn bằng dao mổ, làm mờ, cô lập được xóa; đường/mặt phẳng tham chiếu luôn ẩn).
+  - **Đặt lại giữa các câu**: chỉ đặt lại các **hệ đang hiện** (xóa ẩn bằng dao mổ, làm mờ, cô lập; đường/mặt phẳng tham chiếu luôn ẩn). Các **hệ đang ẩn được giữ nguyên**; nếu câu Viết tên / Trắc nghiệm có cấu trúc đích nằm trong hệ đang ẩn hoàn toàn, hệ đó được tự động bật để tô sáng đích.
 - **Song ngữ & lưu cục bộ**: chuyển Việt/Anh, cài đặt và landmark lưu ở `%APPDATA%\RustOnAna\store.json`.
 
 ### Phím tắt & thao tác
@@ -55,7 +61,7 @@ Dữ liệu pack mặc định (`za-anatomy`) gồm:
 | Chọn / Dao mổ / Làm mờ / Cô lập / Điểm mốc | `V` / `K` / `F` / `I` / `L` |
 | Hoàn tác / làm lại dao mổ | `Ctrl+Z` / `Ctrl+Y` hoặc `Ctrl+Shift+Z` |
 | Bỏ chọn / đóng hộp thoại | `Esc` |
-| Nộp câu trả lời / câu tiếp theo (trong bài thi) | `Enter` |
+| Nộp câu trả lời / câu tiếp theo (trong bài thi) | `Enter` (bài Viết tên: `Enter` trong ô nhập) |
 
 ### Cài đặt & chạy
 
@@ -97,8 +103,10 @@ RustOnAna/
 | `crates/anatomy-core` | Mô hình dữ liệu, tìm kiếm, camera, trạng thái scene (không phụ thuộc GPU/cửa sổ) |
 | `crates/anatomy-data` | Loader pack `anatomy.json` + `model.glb`, buffer GPU, i18n overlay/JSONL |
 | `crates/anatomy-render` | Renderer wgpu: pass hình học + post-pass (FXAA, viền, hốc), shader WGSL, palettes, MSAA |
-| `crates/anatomy-app` | Ứng dụng desktop egui/eframe, UI, bài thi, landmark, lưu trữ |
-| `crates/anatomy-cli` | Công cụ offline: build pack từ dữ liệu Blender, export/import i18n, `info` |
+| `crates/anatomy-app` | Thư viện ứng dụng dùng chung + binary desktop (egui/eframe, UI, bài thi, landmark, lưu trữ, nền tảng Android) |
+| `crates/anatomy-android` | cdylib mỏng cho Android `NativeActivity`, gọi vào `anatomy_app::run_android` |
+| `crates/anatomy-grader` | Bộ chấm đáp án Viết tên ngoại tuyến, tất định, song ngữ (xem [`crates/anatomy-grader/README.md`](crates/anatomy-grader/README.md)) |
+| `crates/anatomy-cli` | Công cụ offline: build pack từ dữ liệu Blender, `pack reorganize`, export/import i18n, `info` |
 | `tools/zanatomy_export/export.py` | Script export chạy trong Blender headless để tạo dữ liệu thô |
 
 ### Build pack dữ liệu từ nguồn
@@ -141,10 +149,12 @@ Yêu cầu: Android SDK (platform 36, build-tools 36), NDK `28.2.13676358`, JDK 
 
 ```powershell
 cargo install cargo-ndk --locked
+.\tools\android\build.ps1 -Variant Release    # tạo dist\RustOnAna-Release-android-arm64.apk
 .\tools\android\build.ps1 -Variant Debug      # tạo dist\RustOnAna-Debug-android-arm64.apk
-.\tools\android\install.ps1 -Variant Debug    # cài + chạy qua D:\MyPrograms\Android\platform-tools\adb.exe
+.\tools\android\install.ps1 -Variant Release  # cài + chạy qua D:\MyPrograms\Android\platform-tools\adb.exe
 ```
 
+- Bản `Release` dùng signing config debug hiện có trong `android/app/build.gradle.kts` (cài đặt được, chưa phải signing Play Store).
 - APK chỉ chứa `arm64-v8a`; vài trăm MB đầu tiên là pack Z-Anatomy (`anatomy.json`, `model.glb`, `i18n/vi.json`) được Gradle đóng gói từ `assets/packs/za-anatomy`.
 - Lần chạy đầu tiên, luồng nền chép pack ra bộ nhớ riêng của ứng dụng (`/data/user/0/com.rustonana.app/files/packs/za-anatomy`) và hiển thị tiến độ; các lần sau bỏ qua bước chép.
 - `store.json` nằm trong `/data/user/0/com.rustonana.app/files/store.json`. Ứng dụng không xin quyền mạng hay bộ nhớ ngoài.
@@ -171,7 +181,15 @@ This project is for **education and reference only**; it is not a diagnostic or 
 - **Pleasant studio look**: fixed PBR-lite studio rig, ACES filmic tone mapping, optional **pastel palette** preserving each material's original hue, adjustable contours, cavity darkening, contrast and anti-aliasing in **Settings**.
 - **Taxonomy & search**: system filters, English/Vietnamese search (with or without diacritics), show/hide individual structures or subtrees.
 - **Study tools**: Select (`V`), **Knife** (`K`) hide with **Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z)** undo/redo, Fade (`F`), Isolate (`I`), Landmark (`L`), anatomy notes, note/structure landmarks, double-click focus.
-- **Exams**: system or specification (tree) question pools, multi-system/shared regions, variants, structure landmarks, no/total/per-question timers, penalty ratio, saved presets, answer feedback, wrong-question review. The scene resets after every question and reference helpers stay hidden.
+- **Exams**:
+  - **Three question types**:
+    - **Locate**: click the correct structure in the 3D viewport.
+    - **Writing**: the target structure is highlighted; use **Knife** (`K`) to hide blocking structures, then type its name in **English or Vietnamese** (regardless of UI language) and press `Enter` to submit. Grading is offline and deterministic via the `anatomy-grader` crate (no ML/LLM, under 1 ms): recognizes English / Vietnamese / Latin names, abbreviations and synonyms; **Standard** mode accepts minor differences (typos, missing diacritics, omitted side/structure type, spacing, word order) as yellow “Accepted with warning” and counts them correct; **Strict** mode counts only exact answers. Hard errors (opposite side, wrong structure type, opposing modifier, identifier mismatch, confused structure, guarded missing diacritics) are always wrong.
+    - **Multiple choice**: the target is highlighted; use **Knife** (`K`) to expose it, then pick 1 of **5 answers** (exactly one correct; distractors are chosen by inferred structure type / organ system and deduplicated by answer equivalence).
+  - The highlighted target is **protected from Knife** in Writing / Multiple-choice; other structures remain cuttable.
+  - Landmark questions and the landmark tolerance slider apply to **Locate** only.
+  - System or specification (tree) question pools, multi-system/shared regions, variants, structure landmarks, no/total/per-question timers, penalty ratio, saved presets, answer feedback, wrong-question review.
+  - **Per-question reset**: only **visible systems** are reset (knife cuts, fades, isolate cleared; reference helpers stay hidden). **Hidden systems stay untouched**; if a Writing / Multiple-choice target belongs to a fully hidden system, that system is turned on automatically so the target can be highlighted.
 - **Bilingual & local**: Vietnamese/English toggle; settings and landmarks are stored in `%APPDATA%\RustOnAna\store.json`.
 
 ### Controls
@@ -185,7 +203,7 @@ This project is for **education and reference only**; it is not a diagnostic or 
 | Tools | `V`, `K`, `F`, `I`, `L` |
 | Knife undo / redo | `Ctrl+Z` / `Ctrl+Y` or `Ctrl+Shift+Z` |
 | Clear selection / close modal | `Esc` |
-| Submit / next question (exam) | `Enter` |
+| Submit / next question (exam) | `Enter` (Writing: `Enter` in the text field) |
 
 ### Run & build
 
@@ -198,6 +216,19 @@ Override the pack with `--pack <DIR>` or `RUSTONANA_PACK`. Requires Rust 1.95+ (
 
 **Portable build (no Rust on target machine):** copy `target/release/anatomy-app.exe` together with `packs/za-anatomy/` (or `assets/packs/za-anatomy/`). The target needs Windows 10/11 x64 and the Visual C++ 2015–2022 x64 runtime (`VCRUNTIME140.dll`, usually already installed); alternatively build with `RUSTFLAGS="-C target-feature=+crt-static"`. Do not copy the whole `target/release` folder.
 
+**Workspace layout:**
+
+| Crate | Role |
+|---|---|
+| `crates/anatomy-core` | Data model, search, camera, scene state (GPU/windowing agnostic) |
+| `crates/anatomy-data` | Pack loader (`anatomy.json` + `model.glb`), GPU buffers, i18n overlay/JSONL |
+| `crates/anatomy-render` | Custom wgpu renderer: geometry pass + post pass (FXAA, contours, cavity), WGSL shaders, palettes, MSAA |
+| `crates/anatomy-app` | Shared app library + desktop binary (egui/eframe UI, exams, landmarks, storage, Android platform glue) |
+| `crates/anatomy-android` | Thin Android `NativeActivity` cdylib calling `anatomy_app::run_android` |
+| `crates/anatomy-grader` | Offline deterministic bilingual Writing answer grader (see [`crates/anatomy-grader/README.md`](crates/anatomy-grader/README.md)) |
+| `crates/anatomy-cli` | Offline tooling: pack build from Blender export, `pack reorganize`, i18n export/import, `info` |
+| `tools/zanatomy_export/export.py` | Blender headless export script producing raw data |
+
 **Pack pipeline:** `tools/zanatomy_export/export.py` (Blender headless) → `cargo run --release --bin anatomy-cli -- pack build` → `anatomy.json`, `model.glb`, `manifest.toml`, `build_report.json`, `i18n/names_vi.jsonl`.
 
 ### Android (arm64 tablets, verified on Galaxy Tab S9+)
@@ -208,10 +239,12 @@ Requirements: Android SDK (platform 36, build-tools 36), NDK `28.2.13676358`, JD
 
 ```powershell
 cargo install cargo-ndk --locked
+.\tools\android\build.ps1 -Variant Release    # writes dist\RustOnAna-Release-android-arm64.apk
 .\tools\android\build.ps1 -Variant Debug      # writes dist\RustOnAna-Debug-android-arm64.apk
-.\tools\android\install.ps1 -Variant Debug    # adb install -r + launch on the connected tablet
+.\tools\android\install.ps1 -Variant Release  # adb install -r + launch on the connected tablet
 ```
 
+- The `Release` variant currently uses the debug signing config in `android/app/build.gradle.kts` (installable, not Play Store–signed).
 - The APK is `arm64-v8a` only. Gradle stages only the runtime pack (`anatomy.json`, `model.glb`, `i18n/vi.json`, `manifest.toml`) from `assets/packs/za-anatomy`; the pack is not duplicated in git.
 - On first launch a worker thread extracts the bundled pack to app-private storage (`files/packs/za-anatomy`) with visible progress, then loads it. Later launches validate file sizes and skip extraction.
 - `store.json` lives in app-private storage on Android. The app requests no network or external-storage permissions.

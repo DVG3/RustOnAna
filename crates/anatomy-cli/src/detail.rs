@@ -47,7 +47,7 @@ fn system_kind(name: &str) -> SystemKind {
     let n = name.to_lowercase();
     if n.contains("skeletal") {
         SystemKind::Skeletal
-    } else if n.contains("insertion") {
+    } else if n.contains("insertion") || n.contains("attachment") {
         SystemKind::MuscularInsertions
     } else if n.contains("joint") {
         SystemKind::Joints
@@ -55,11 +55,18 @@ fn system_kind(name: &str) -> SystemKind {
         SystemKind::Muscular
     } else if n.contains("cardiovascular") {
         SystemKind::Cardiovascular
-    } else if n.contains("lymphoid") {
+    } else if n.contains("lymph") {
         SystemKind::Lymphoid
-    } else if n.contains("nervous") {
+    } else if n.contains("nervous") || n.contains("sense") {
         SystemKind::Nervous
-    } else if n.contains("visceral") {
+    } else if n.contains("visceral")
+        || n.contains("respiratory")
+        || n.contains("digestive")
+        || n.contains("urinary")
+        || n.contains("reproductive")
+        || n.contains("endocrine")
+        || n.contains("integumentary")
+    {
         SystemKind::Visceral
     } else if n.contains("region") {
         SystemKind::Regions

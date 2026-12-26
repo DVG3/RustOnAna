@@ -3,11 +3,14 @@
 
 use super::App;
 use crate::exam::{Phase, QResult, Question};
+use crate::exam_grader;
 use crate::icons::Icon;
+use crate::store::ExamKind;
 use crate::theme::{self, tr};
 use crate::tree;
 use anatomy_core::Lang;
-use eframe::egui::{self, Align, Color32, Layout, RichText, ScrollArea, Stroke, Vec2};
+use anatomy_grader::GradeVerdict;
+use eframe::egui::{self, Align, Color32, Key, Layout, RichText, ScrollArea, Stroke, TextEdit, Vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RtAct {
@@ -48,14 +51,16 @@ impl App {
             return;
         };
         let anatomy = data.anatomy();
-        let Some(runtime) = self.exam.as_ref() else {
+        let selected = self.scene.selected;
+        let Some(runtime) = self.exam.as_mut() else {
             return;
         };
         let s = &runtime.session;
+        let draft = &mut runtime.draft;
+        let selected_choice = &mut runtime.selected_choice;
         let phase = s.phase;
         let total = s.total_questions();
         let index = s.index;
-        let selected = self.scene.selected;
         let mut act = RtAct::None;
 
         ui.vertical(|ui| {
@@ -167,69 +172,169 @@ impl App {
                     ui.add_space(4.0);
 
                     let ready;
+                    let kind = s.config.kind;
                     match question {
-                        Question::Structure { target } => {
-                            let name = anatomy.structure_name(*target, lang);
-                            ui.label(
-                                RichText::new(tr(lang, "Find and select:", "Tìm và chọn:"))
-                                    .size(theme::FONT_BODY)
-                                    .color(theme::TEXT_DIM),
-                            );
-                            ui.add_space(2.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(name)
-                                        .size(theme::FONT_DISPLAY)
-                                        .strong().family(theme::semibold_family())
-                                        .color(theme::ACCENT_SOFT),
-                                )
-                                .wrap(),
-                            );
-                            ui.add_space(6.0);
-                            ui.add(
-                                egui::Label::new(
+                        Question::Structure { target, options } => match kind {
+                            ExamKind::Locate => {
+                                let name = anatomy.structure_name(*target, lang);
+                                ui.label(
+                                    RichText::new(tr(lang, "Find and select:", "Tìm và chọn:"))
+                                        .size(theme::FONT_BODY)
+                                        .color(theme::TEXT_DIM),
+                                );
+                                ui.add_space(2.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(name)
+                                            .size(theme::FONT_DISPLAY)
+                                            .strong().family(theme::semibold_family())
+                                            .color(theme::ACCENT_SOFT),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(6.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(tr(
+                                            lang,
+                                            "Click the matching structure in the 3D viewport, then submit. Double-click is disabled during the exam.",
+                                            "Nhấp cấu trúc tương ứng trong khung 3D rồi nộp. Nhấp đúp bị tắt trong khi thi.",
+                                        ))
+                                        .size(theme::FONT_META)
+                                        .color(theme::TEXT_DIM),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(8.0);
+                                theme::card_frame()
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(ui, |ui| {
+                                        match selected {
+                                            Some(_) => {
+                                                ui.label(
+                                                    RichText::new(tr(
+                                                        lang,
+                                                        "Structure selected — ready to submit",
+                                                        "Đã chọn cấu trúc — sẵn sàng nộp",
+                                                    ))
+                                                    .size(theme::FONT_META)
+                                                    .strong().family(theme::semibold_family())
+                                                    .color(theme::ACCENT_SOFT),
+                                                );
+                                            }
+                                            None => {
+                                                ui.label(
+                                                    RichText::new(tr(
+                                                        lang,
+                                                        "Nothing selected yet — click a structure in the viewport.",
+                                                        "Chưa chọn gì — hãy nhấp một cấu trúc trong khung 3D.",
+                                                    ))
+                                                    .size(theme::FONT_META)
+                                                    .color(theme::TEXT_DIM),
+                                                );
+                                            }
+                                        }
+                                    });
+                                ready = selected.is_some();
+                            }
+                            ExamKind::Writing => {
+                                ui.label(
                                     RichText::new(tr(
                                         lang,
-                                        "Click the matching structure in the 3D viewport, then submit. Double-click is disabled during the exam.",
-                                        "Nhấp cấu trúc tương ứng trong khung 3D rồi nộp. Nhấp đúp bị tắt trong khi thi.",
+                                        "Name the highlighted structure:",
+                                        "Đặt tên cấu trúc đang được tô sáng:",
                                     ))
-                                    .size(theme::FONT_META)
+                                    .size(theme::FONT_BODY)
                                     .color(theme::TEXT_DIM),
-                                )
-                                .wrap(),
-                            );
-                            ui.add_space(8.0);
-                            theme::card_frame()
-                                .inner_margin(egui::Margin::same(10))
-                                .show(ui, |ui| {
-                                    match selected {
-                                        Some(_) => {
-                                            ui.label(
-                                                RichText::new(tr(
-                                                    lang,
-                                                    "Structure selected — ready to submit",
-                                                    "Đã chọn cấu trúc — sẵn sàng nộp",
-                                                ))
-                                                .size(theme::FONT_META)
-                                                .strong().family(theme::semibold_family())
-                                                .color(theme::ACCENT_SOFT),
-                                            );
-                                        }
-                                        None => {
-                                            ui.label(
-                                                RichText::new(tr(
-                                                    lang,
-                                                    "Nothing selected yet — click a structure in the viewport.",
-                                                    "Chưa chọn gì — hãy nhấp một cấu trúc trong khung 3D.",
-                                                ))
-                                                .size(theme::FONT_META)
-                                                .color(theme::TEXT_DIM),
-                                            );
-                                        }
+                                );
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(tr(
+                                            lang,
+                                            "The target glows in the 3D viewport. Use Knife (K) to hide blocking structures, then type its name in English or Vietnamese.",
+                                            "Cấu trúc cần tìm phát sáng trong khung 3D. Dùng Dao mổ (K) để ẩn các cấu trúc che khuất, rồi nhập tên bằng tiếng Anh hoặc tiếng Việt.",
+                                        ))
+                                        .size(theme::FONT_META)
+                                        .color(theme::TEXT_DIM),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(8.0);
+                                let resp = ui.add(
+                                    TextEdit::singleline(draft)
+                                        .hint_text(tr(
+                                            lang,
+                                            "Type the structure name (English or Vietnamese)…",
+                                            "Nhập tên cấu trúc (tiếng Anh hoặc tiếng Việt)…",
+                                        ))
+                                        .desired_width(f32::INFINITY),
+                                );
+                                ready = !draft.trim().is_empty();
+                                if ready
+                                    && resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(Key::Enter))
+                                {
+                                    act = RtAct::Submit;
+                                }
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(if s.config.strict_writing {
+                                        tr(
+                                            lang,
+                                            "Strict grading: only an exact answer counts.",
+                                            "Chấm nghiêm ngặt: chỉ đáp án chính xác mới tính đúng.",
+                                        )
+                                    } else {
+                                        tr(
+                                            lang,
+                                            "Standard grading: minor warnings are accepted and count as correct.",
+                                            "Chấm tiêu chuẩn: lỗi nhỏ được chấp nhận kèm cảnh báo và vẫn tính đúng.",
+                                        )
+                                    })
+                                    .size(theme::FONT_MICRO)
+                                    .color(theme::TEXT_DIM),
+                                );
+                            }
+                            ExamKind::MultipleChoice => {
+                                ui.label(
+                                    RichText::new(tr(
+                                        lang,
+                                        "Choose the highlighted structure:",
+                                        "Chọn cấu trúc đang được tô sáng:",
+                                    ))
+                                    .size(theme::FONT_BODY)
+                                    .color(theme::TEXT_DIM),
+                                );
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(tr(
+                                            lang,
+                                            "The target glows in the 3D viewport. Use Knife (K) to hide blocking structures, then pick the correct name out of five choices.",
+                                            "Cấu trúc cần tìm phát sáng trong khung 3D. Dùng Dao mổ (K) để ẩn các cấu trúc che khuất, rồi chọn tên đúng trong năm lựa chọn.",
+                                        ))
+                                        .size(theme::FONT_META)
+                                        .color(theme::TEXT_DIM),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(8.0);
+                                for &opt in options {
+                                    let on = *selected_choice == Some(opt);
+                                    let name = anatomy.structure_name(opt, lang);
+                                    let btn = egui::Button::new(
+                                        RichText::new(name).size(theme::FONT_BODY),
+                                    )
+                                    .selected(on)
+                                    .min_size(Vec2::new(ui.available_width(), 34.0));
+                                    if ui.add(btn).clicked() {
+                                        *selected_choice = Some(opt);
                                     }
-                                });
-                            ready = selected.is_some();
-                        }
+                                }
+                                ready = selected_choice.is_some();
+                            }
+                        },
                         Question::Landmark { name, .. } => {
                             ui.label(
                                 RichText::new(tr(lang, "Place a dot on:", "Đặt điểm lên:"))
@@ -325,8 +430,8 @@ impl App {
                         egui::Label::new(
                             RichText::new(tr(
                                 lang,
-                                "Use the Systems list below to show / hide a whole system. Knife (K): while answering you may hide a blocking structure (Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo). The model resets on the next question.",
-                                "Dùng danh sách Hệ cơ quan bên dưới để hiện / ẩn cả hệ. Dao mổ (K): khi trả lời, bạn có thể ẩn cấu trúc che khuất (Ctrl+Z hoàn tác, Ctrl+Y / Ctrl+Shift+Z làm lại). Model được đặt lại ở câu tiếp theo.",
+                                "Use the Systems list below to show / hide a whole system. Knife (K): while answering you may hide a blocking structure (Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo). On the next question, visible systems reset while hidden systems stay untouched.",
+                                "Dùng danh sách Hệ cơ quan bên dưới để hiện / ẩn cả hệ. Dao mổ (K): khi trả lời, bạn có thể ẩn cấu trúc che khuất (Ctrl+Z hoàn tác, Ctrl+Y / Ctrl+Shift+Z làm lại). Ở câu tiếp theo, hệ đang hiện được đặt lại còn hệ đang ẩn giữ nguyên.",
                             ))
                             .size(theme::FONT_MICRO)
                             .color(theme::TEXT_DIM),
@@ -340,7 +445,16 @@ impl App {
                         return;
                     };
                     let is_last = index + 1 >= total;
-                    let (title, color) = if res.correct {
+                    let accepted_warning = res
+                        .grade
+                        .as_ref()
+                        .is_some_and(|g| g.verdict == GradeVerdict::AcceptedWithWarning);
+                    let (title, color) = if res.correct && accepted_warning {
+                        (
+                            tr(lang, "Accepted with warning", "Chấp nhận kèm cảnh báo"),
+                            theme::FOCUS_COLOR,
+                        )
+                    } else if res.correct {
                         (tr(lang, "Correct", "Chính xác"), theme::OK_COLOR)
                     } else if res.timed_out {
                         (tr(lang, "Time's up", "Hết giờ"), theme::ERR_COLOR)
@@ -391,8 +505,8 @@ impl App {
                         egui::Label::new(
                             RichText::new(tr(
                                 lang,
-                                "Knife (K) is available now: click structures to hide them and inspect the highlighted answer. Use the Systems list to hide whole systems. Ctrl+Z undo · Ctrl+Y / Ctrl+Shift+Z redo. The model resets on the next question.",
-                                "Dao mổ (K) đã dùng được: nhấp cấu trúc để ẩn và xem cấu trúc đúng được tô sáng. Dùng danh sách Hệ cơ quan để ẩn cả hệ. Ctrl+Z hoàn tác · Ctrl+Y / Ctrl+Shift+Z làm lại. Model đặt lại ở câu tiếp theo.",
+                                "Knife (K) is available now: click structures to hide them and inspect the highlighted answer. Use the Systems list to hide whole systems. Ctrl+Z undo · Ctrl+Y / Ctrl+Shift+Z redo. On the next question, visible systems reset while hidden systems stay untouched.",
+                                "Dao mổ (K) đã dùng được: nhấp cấu trúc để ẩn và xem cấu trúc đúng được tô sáng. Dùng danh sách Hệ cơ quan để ẩn cả hệ. Ctrl+Z hoàn tác · Ctrl+Y / Ctrl+Shift+Z làm lại. Ở câu tiếp theo, hệ đang hiện được đặt lại còn hệ đang ẩn giữ nguyên.",
                             ))
                             .size(theme::FONT_MICRO)
                             .color(theme::TEXT_DIM),
@@ -528,6 +642,21 @@ impl App {
 
             if matches!(phase, Phase::Answering | Phase::Feedback) {
                 ui.add_space(10.0);
+                if cfg!(target_os = "android") {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr(
+                                lang,
+                                "Touch controls: tap a tool above, tap structures to hide them, and use the Undo / Redo buttons in the 3D view corner. Submit / Next buttons are on this panel.",
+                                "Điều khiển cảm ứng: chạm công cụ ở trên, chạm cấu trúc để ẩn, dùng nút Hoàn tác / Làm lại ở góc khung 3D. Nút Nộp câu trả lời / Câu tiếp theo nằm trên bảng này.",
+                            ))
+                            .size(theme::FONT_MICRO)
+                            .color(theme::TEXT_DIM),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(6.0);
+                }
                 exam_systems_panel(
                     ui,
                     lang,
@@ -669,14 +798,46 @@ fn feedback_detail(
     res: &QResult,
 ) -> RichText {
     let text = match &res.question {
-        Question::Structure { target } => {
+        Question::Structure { target, .. } => {
             let target_name = anatomy.structure_name(*target, lang);
             let mut lines = vec![format!(
                 "{} {}",
                 tr(lang, "The structure is:", "Cấu trúc đúng là:"),
                 target_name
             )];
-            if !res.correct {
+            if let Some(grade) = &res.grade {
+                match res.typed.as_deref().map(str::trim) {
+                    Some(t) if !t.is_empty() => lines.push(format!(
+                        "{} \"{}\"",
+                        tr(lang, "Your answer:", "Bạn đã viết:"),
+                        t
+                    )),
+                    _ => lines.push(
+                        tr(
+                            lang,
+                            "You did not type an answer.",
+                            "Bạn chưa nhập câu trả lời.",
+                        )
+                        .to_owned(),
+                    ),
+                }
+                let suggestion_names: Vec<String> = grade
+                    .suggestions
+                    .iter()
+                    .filter_map(|slug| {
+                        anatomy
+                            .structures
+                            .iter()
+                            .find(|s| s.slug == *slug)
+                            .map(|s| anatomy.structure_name(s.id, lang))
+                    })
+                    .collect();
+                lines.push(exam_grader::grade_detail(
+                    grade,
+                    lang,
+                    &suggestion_names,
+                ));
+            } else if !res.correct {
                 match res.chosen {
                     Some(c) => lines.push(format!(
                         "{} {}",
@@ -750,11 +911,16 @@ fn wrong_card(
                         .color(theme::ERR_COLOR),
                 );
                 let q = match &res.question {
-                    Question::Structure { target } => format!(
-                        "{} {}",
-                        tr(lang, "Find:", "Tìm:"),
-                        anatomy.structure_name(*target, lang)
-                    ),
+                    Question::Structure { target, options } => {
+                        let verb = if res.grade.is_some() {
+                            tr(lang, "Name:", "Ghi tên:")
+                        } else if !options.is_empty() {
+                            tr(lang, "Identify:", "Nhận diện:")
+                        } else {
+                            tr(lang, "Find:", "Tìm:")
+                        };
+                        format!("{} {}", verb, anatomy.structure_name(*target, lang))
+                    }
                     Question::Landmark { name, .. } => {
                         format!("{} {name}", tr(lang, "Place dot:", "Đặt điểm:"))
                     }
@@ -769,11 +935,18 @@ fn wrong_card(
             });
             ui.add_space(3.0);
             let (chosen_txt, answer_txt) = match &res.question {
-                Question::Structure { target } => {
+                Question::Structure { target, .. } => {
                     let name = anatomy.structure_name(*target, lang);
-                    let chosen = match res.chosen {
-                        Some(c) => anatomy.structure_name(c, lang),
-                        None => tr(lang, "— nothing —", "— không chọn —").to_owned(),
+                    let chosen = if res.grade.is_some() {
+                        match res.typed.as_deref().map(str::trim) {
+                            Some(t) if !t.is_empty() => format!("\"{t}\""),
+                            _ => tr(lang, "— nothing —", "— không nhập —").to_owned(),
+                        }
+                    } else {
+                        match res.chosen {
+                            Some(c) => anatomy.structure_name(c, lang),
+                            None => tr(lang, "— nothing —", "— không chọn —").to_owned(),
+                        }
                     };
                     (chosen, name)
                 }
@@ -795,8 +968,13 @@ fn wrong_card(
             };
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                let your_label = if res.grade.is_some() {
+                    tr(lang, "You wrote", "Bạn viết")
+                } else {
+                    tr(lang, "Your answer", "Bạn chọn")
+                };
                 ui.label(
-                    RichText::new(format!("{}:", tr(lang, "Your answer", "Bạn chọn")))
+                    RichText::new(format!("{your_label}:"))
                         .size(theme::FONT_MICRO)
                         .color(theme::TEXT_DIM),
                 );
@@ -821,6 +999,13 @@ fn wrong_card(
                         .color(theme::OK_COLOR),
                 );
             });
+            if let Some(grade) = &res.grade {
+                ui.label(
+                    RichText::new(exam_grader::reason_text(lang, grade.reason, grade.verdict))
+                        .size(theme::FONT_MICRO)
+                        .color(theme::ERR_COLOR),
+                );
+            }
             if res.timed_out {
                 ui.label(
                     RichText::new(tr(lang, "(timed out)", "(hết giờ)"))

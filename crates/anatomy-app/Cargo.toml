@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 anatomy-core.workspace = true
 anatomy-data.workspace = true
+anatomy-grader.workspace = true
 anatomy-render.workspace = true
 anyhow.workspace = true
 eframe.workspace = true
@@ -21,3 +22,10 @@ pollster.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 wgpu.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+
+[target.'cfg(target_os = "android")'.dependencies.eframe]
+workspace = true
+features = ["android-native-activity"]

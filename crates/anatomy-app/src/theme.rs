@@ -254,10 +254,19 @@ pub fn setup(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
     ctx.set_theme(egui::ThemePreference::Dark);
 
+    let touch = cfg!(target_os = "android");
     let spacing = egui::style::Spacing {
         item_spacing: Vec2::new(10.0, 7.0),
-        button_padding: Vec2::new(12.0, 6.0),
-        interact_size: Vec2::new(38.0, 30.0),
+        button_padding: if touch {
+            Vec2::new(10.0, 8.0)
+        } else {
+            Vec2::new(12.0, 6.0)
+        },
+        interact_size: if touch {
+            Vec2::new(44.0, 40.0)
+        } else {
+            Vec2::new(38.0, 30.0)
+        },
         indent: 16.0,
         window_margin: Margin::same(16),
         combo_width: 130.0,
@@ -507,20 +516,22 @@ pub fn trunc_galley(
 
 /// The single filled pastel button, reserved for the primary action of a view.
 pub fn primary_button(text: impl Into<egui::WidgetText>) -> egui::Button<'static> {
+    let touch = cfg!(target_os = "android");
     egui::Button::new(text)
         .fill(ACCENT)
         .stroke(Stroke::new(BORDER_W, OUTLINE))
         .corner_radius(CornerRadius::same(RADIUS_MD))
-        .min_size(Vec2::new(0.0, 34.0))
+        .min_size(Vec2::new(0.0, if touch { 42.0 } else { 34.0 }))
 }
 
 /// Destructive pastel rose block with ink outline.
 pub fn danger_button(text: impl Into<egui::WidgetText>) -> egui::Button<'static> {
+    let touch = cfg!(target_os = "android");
     egui::Button::new(text)
         .fill(ERR_BG)
         .stroke(Stroke::new(BORDER_W, ERR_BORDER))
         .corner_radius(CornerRadius::same(RADIUS_SM))
-        .min_size(Vec2::new(0.0, 32.0))
+        .min_size(Vec2::new(0.0, if touch { 38.0 } else { 32.0 }))
 }
 
 /// Square icon-only button: transparent at rest, outlined on hover, pastel
@@ -535,6 +546,11 @@ pub fn icon_button(
     enabled: bool,
 ) -> Response {
     let enabled = enabled && ui.is_enabled();
+    let size = if cfg!(target_os = "android") {
+        size.max(38.0)
+    } else {
+        size
+    };
     let sense = if enabled {
         Sense::click()
     } else {
@@ -593,19 +609,21 @@ pub fn tool_button(
     } else {
         ui.painter().layout_no_wrap(label.to_owned(), font.clone(), TEXT).size().x
     };
-    let icon_size = 15.0;
+    let touch = cfg!(target_os = "android");
+    let icon_size = if touch { 17.0 } else { 15.0 };
     let gap = 6.0;
+    let height = if touch { 36.0 } else { 28.0 };
     let width = if compact {
-        32.0
+        if touch { 36.0 } else { 32.0 }
     } else {
-        (14.0 + icon_size + gap + text_width + 14.0).max(58.0)
+        (if touch { 12.0 } else { 14.0 } + icon_size + gap + text_width + 14.0).max(58.0)
     };
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), sense);
     paint_brutal(ui, rect, &resp, active, enabled, RADIUS_SM);
     let hovered = enabled && resp.hovered();
     let fg = if !enabled {
@@ -660,7 +678,11 @@ pub fn segment_button(ui: &mut egui::Ui, label: &str, active: bool, enabled: boo
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 26.0), sense);
+    let touch = cfg!(target_os = "android");
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(width, if touch { 34.0 } else { 26.0 }),
+        sense,
+    );
     paint_brutal(ui, rect, &resp, active, enabled, RADIUS_SM);
     let hovered = enabled && resp.hovered();
     let fg = if !enabled {
@@ -711,7 +733,10 @@ pub fn ghost_button(
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(width, if cfg!(target_os = "android") { 36.0 } else { 28.0 }),
+        sense,
+    );
     paint_brutal(ui, rect, &resp, active, enabled, RADIUS_SM);
     let hovered = enabled && resp.hovered();
     let fg = if !enabled {
@@ -754,7 +779,10 @@ pub fn toggle_button(ui: &mut egui::Ui, icon: Icon, label: &str, active: bool) -
     let icon_size = 13.0;
     let gap = 5.0;
     let width = measure.size().x + icon_size + gap + 20.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(width, if cfg!(target_os = "android") { 36.0 } else { 28.0 }),
+        Sense::click(),
+    );
     paint_brutal(ui, rect, &resp, active, true, RADIUS_SM);
     let hovered = resp.hovered();
     let fg = if active { ON_ACCENT } else { TEXT };
@@ -808,7 +836,10 @@ pub fn tag_button(
         0.0
     };
     let width = measure.size().x + icon_w + 18.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(width, if cfg!(target_os = "android") { 34.0 } else { 26.0 }),
+        Sense::click(),
+    );
     paint_brutal(ui, rect, &resp, false, true, RADIUS_SM);
     let hovered = resp.hovered();
     let content = rect.translate(press_offset(&resp, true));

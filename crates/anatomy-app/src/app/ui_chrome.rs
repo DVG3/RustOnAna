@@ -543,6 +543,37 @@ impl App {
             .truncate(),
         );
         ui.add_space(6.0);
+        let cur_depth = self.store.settings.sys_tree_depth.clamp(1, 5);
+        let mut new_depth: Option<u8> = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(
+                RichText::new(tr(lang, "Depth", "Độ sâu"))
+                    .size(theme::FONT_MICRO)
+                    .color(theme::TEXT_DIM),
+            );
+            ui.add_space(2.0);
+            for d in 1u8..=5 {
+                let active = cur_depth == d;
+                if theme::segment_button(ui, &d.to_string(), active, true)
+                    .on_hover_text(if d == 1 {
+                        tr(lang, "Flatten all structures", "Trải phẳng toàn bộ cấu trúc")
+                    } else {
+                        tr(lang, "Show folders up to this depth", "Hiện nhóm đến độ sâu này")
+                    })
+                    .clicked()
+                    && !active
+                {
+                    new_depth = Some(d);
+                }
+            }
+        });
+        if let Some(d) = new_depth {
+            self.store.settings.sys_tree_depth = d;
+            self.save_store();
+        }
+        let sys_depth = self.store.settings.sys_tree_depth.clamp(1, 5);
+        ui.add_space(6.0);
         ui.separator();
         ui.add_space(6.0);
 
@@ -552,12 +583,17 @@ impl App {
             return;
         }
 
-        // ---- structure rows -------------------------------------------------
+        // ---- collapsible folder tree rows -----------------------------------
         let scroll_to = self.sys_scroll_to.take();
         let Some(data) = self.data.as_ref() else {
             return;
         };
         let anatomy = data.anatomy();
+        if let Some(target) = scroll_to {
+            tree::expand_ancestors(anatomy, target, &mut self.sys_tree_expanded);
+        }
+        let rows = tree::flatten_subtree(anatomy, root, &self.sys_tree_expanded, sys_depth);
+        let vis_counts = tree::visibility_counts(anatomy, &self.scene);
         let scene = &self.scene;
         let row_h = 32.0;
         let row_gap = 6.0;
@@ -566,140 +602,316 @@ impl App {
             .id_salt("system_structures")
             .auto_shrink([false, false]);
         if let Some(target) = scroll_to {
-            if let Some(pos) = ids.iter().position(|&x| x == target) {
+            if let Some(pos) = rows
+                .iter()
+                .position(|r| matches!(r, tree::TreeRow::Structure { id, .. } if *id == target))
+            {
                 area = area.vertical_scroll_offset((pos as f32 * step - step).max(0.0));
             }
         }
         let mut pick: Option<(u32, bool)> = None;
         let mut toggle_vis: Option<u32> = None;
+        let mut toggle_folder: Option<u32> = None;
+        let mut set_folder_vis: Option<(u32, bool)> = None;
         let mut hovered: Option<u32> = None;
         let active_sel = self.scene.selected;
-        area.show_rows(ui, step, ids.len(), |ui, range| {
+        area.show_rows(ui, step, rows.len(), |ui, range| {
             for i in range {
-                let id = ids[i];
-                let Some(s) = anatomy.structures.get(id as usize) else {
-                    continue;
-                };
-                let name = anatomy.structure_name(id, lang);
-                let selected = active_sel == Some(id);
-                let visible = scene.is_visible(id);
-                let variant = s.variant;
                 let row_w = (ui.available_width() - 4.0).max(60.0);
-                let (rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(row_w, row_h), egui::Sense::click());
-                theme::paint_brutal(ui, rect, &resp, selected, true, theme::RADIUS_SM);
-                let content = rect.translate(theme::press_offset(&resp, true));
-                let row_hovered = ui.rect_contains_pointer(rect);
-                let fg = if selected {
-                    theme::ON_ACCENT
-                } else if !visible {
-                    theme::TEXT_DIM
-                } else if variant {
-                    theme::VARIANT_COLOR
-                } else {
-                    theme::TEXT
-                };
+                match rows[i] {
+                    tree::TreeRow::Node {
+                        node,
+                        depth,
+                        expanded,
+                        count,
+                        ..
+                    } => {
+                        let indent = (depth as f32 * 12.0).min(72.0);
+                        let (vis, total) = vis_counts.get(node as usize).copied().unwrap_or((0, count));
+                        let name = anatomy.node_name(node, lang);
+                        let (full_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(row_w, row_h), egui::Sense::hover());
+                        let rect = Rect::from_min_max(
+                            pos2(full_rect.min.x + indent, full_rect.min.y),
+                            full_rect.max,
+                        );
+                        let resp = ui.interact(
+                            rect,
+                            egui::Id::unique(("sys_folder", node)),
+                            egui::Sense::click(),
+                        );
+                        theme::paint_brutal(ui, rect, &resp, false, true, theme::RADIUS_SM);
+                        let content = rect.translate(theme::press_offset(&resp, true));
+                        let row_hovered = ui.rect_contains_pointer(rect);
 
-                let eye_size = 22.0;
-                let eye_rect = Rect::from_min_size(
-                    pos2(
-                        rect.max.x - 5.0 - eye_size,
-                        rect.center().y - eye_size * 0.5,
-                    ),
-                    Vec2::splat(eye_size),
-                );
-                let var_w = if variant { 32.0 } else { 0.0 };
-                let left = content.min.x + 10.0;
-                let name_w = (rect.max.x - 5.0 - eye_size - 6.0 - var_w - left - 6.0).max(20.0);
-                let font = if selected {
-                    theme::semibold_font(theme::FONT_META)
-                } else {
-                    FontId::new(theme::FONT_META, FontFamily::Proportional)
-                };
-                let painter = ui.painter();
-                let galley = theme::trunc_galley(painter, &name, font, fg, name_w);
-                painter.galley(
-                    pos2(left, content.center().y - galley.size().y * 0.5),
-                    galley,
-                    fg,
-                );
-                if variant {
-                    let tag_w = 28.0;
-                    let tag_h = 16.0;
-                    let tag_rect = Rect::from_min_size(
-                        pos2(
-                            rect.max.x - 5.0 - eye_size - 6.0 - tag_w,
-                            content.center().y - tag_h * 0.5,
-                        ),
-                        Vec2::new(tag_w, tag_h),
-                    );
-                    painter.rect_filled(
-                        tag_rect,
-                        egui::CornerRadius::same(theme::RADIUS_SM),
-                        theme::BG_DEEP,
-                    );
-                    painter.rect_stroke(
-                        tag_rect,
-                        egui::CornerRadius::same(theme::RADIUS_SM),
-                        Stroke::new(theme::BORDER_W, theme::OUTLINE),
-                        egui::StrokeKind::Inside,
-                    );
-                    let tg = painter.layout_no_wrap(
-                        "var".to_owned(),
-                        FontId::new(theme::FONT_MICRO, FontFamily::Monospace),
-                        theme::VARIANT_COLOR,
-                    );
-                    painter.galley(
-                        pos2(
-                            tag_rect.center().x - tg.size().x * 0.5,
-                            tag_rect.center().y - tg.size().y * 0.5,
-                        ),
-                        tg,
-                        theme::VARIANT_COLOR,
-                    );
-                }
+                        let chev_size = 16.0;
+                        let chev_rect = Rect::from_min_size(
+                            pos2(content.min.x + 6.0, content.center().y - chev_size * 0.5),
+                            Vec2::splat(chev_size),
+                        );
+                        icons::draw(
+                            ui.painter(),
+                            chev_rect,
+                            if expanded {
+                                Icon::ChevronDown
+                            } else {
+                                Icon::ChevronRight
+                            },
+                            theme::TEXT_DIM,
+                        );
 
-                if row_hovered {
-                    hovered = Some(id);
-                }
-                if !visible || row_hovered || selected {
-                    let state_icon = if visible { Icon::Eye } else { Icon::EyeOff };
-                    let gc = if selected {
-                        theme::ON_ACCENT
-                    } else if visible {
-                        theme::TEXT_DIM
-                    } else {
-                        theme::TEXT_FAINT
-                    };
-                    let mut child = ui.new_child(
-                        UiBuilder::new()
-                            .id_salt(("row_eye", id))
-                            .max_rect(eye_rect)
-                            .layout(Layout::left_to_right(Align::Center)),
-                    );
-                    if theme::icon_button(&mut child, state_icon, eye_size, gc, false, true)
-                        .on_hover_text(tr(lang, "Show / hide", "Hiện / ẩn"))
-                        .clicked()
-                    {
-                        toggle_vis = Some(id);
+                        let eye_size = 22.0;
+                        let eye_rect = Rect::from_min_size(
+                            pos2(
+                                rect.max.x - 5.0 - eye_size,
+                                rect.center().y - eye_size * 0.5,
+                            ),
+                            Vec2::splat(eye_size),
+                        );
+                        let count_text = if vis == total {
+                            format!("({total})")
+                        } else {
+                            format!("({vis}/{total})")
+                        };
+                        let painter = ui.painter();
+                        let count_galley = painter.layout_no_wrap(
+                            count_text,
+                            FontId::new(theme::FONT_MICRO, FontFamily::Monospace),
+                            theme::TEXT_FAINT,
+                        );
+                        let count_x = rect.max.x - 5.0 - eye_size - 6.0 - count_galley.size().x;
+                        let name_x = chev_rect.max.x + 6.0;
+                        let name_w = (count_x - name_x - 6.0).max(20.0);
+                        let name_fg = if vis == 0 {
+                            theme::TEXT_DIM
+                        } else {
+                            theme::TEXT
+                        };
+                        let name_galley = theme::trunc_galley(
+                            painter,
+                            &name,
+                            theme::semibold_font(theme::FONT_META),
+                            name_fg,
+                            name_w,
+                        );
+                        painter.galley(
+                            pos2(name_x, content.center().y - name_galley.size().y * 0.5),
+                            name_galley,
+                            name_fg,
+                        );
+                        painter.galley(
+                            pos2(count_x, content.center().y - count_galley.size().y * 0.5),
+                            count_galley,
+                            theme::TEXT_FAINT,
+                        );
+
+                        let fully_visible = total > 0 && vis == total;
+                        if row_hovered || !fully_visible {
+                            let state_icon = if total == 0 || vis == 0 {
+                                Icon::EyeOff
+                            } else if fully_visible {
+                                Icon::Eye
+                            } else {
+                                Icon::CircleHalf
+                            };
+                            let gc = if vis == 0 {
+                                theme::TEXT_FAINT
+                            } else {
+                                theme::TEXT_DIM
+                            };
+                            let mut child = ui.new_child(
+                                UiBuilder::new()
+                                    .id_salt(("folder_eye", node))
+                                    .max_rect(eye_rect)
+                                    .layout(Layout::left_to_right(Align::Center)),
+                            );
+                            if theme::icon_button(&mut child, state_icon, eye_size, gc, false, true)
+                                .on_hover_text(tr(lang, "Show / hide group", "Hiện / ẩn nhóm"))
+                                .clicked()
+                            {
+                                set_folder_vis = Some((node, vis == 0));
+                            }
+                        }
+
+                        let pointer_in_eye = ui.rect_contains_pointer(eye_rect);
+                        if resp.clicked() && !pointer_in_eye {
+                            toggle_folder = Some(node);
+                        }
+                        if resp.hovered() && !pointer_in_eye {
+                            resp.on_hover_cursor(CursorIcon::PointingHand);
+                        }
                     }
-                }
-                let pointer_in_eye = ui.rect_contains_pointer(eye_rect);
-                if !pointer_in_eye {
-                    if resp.clicked() {
-                        pick = Some((id, false));
+                    tree::TreeRow::Structure { id, depth, .. } => {
+                        let Some(s) = anatomy.structures.get(id as usize) else {
+                            continue;
+                        };
+                        let indent = (depth as f32 * 12.0).min(72.0);
+                        let name = anatomy.structure_name(id, lang);
+                        let selected = active_sel == Some(id);
+                        let visible = scene.is_visible(id);
+                        let variant = s.variant;
+                        let side_badge = match s.side {
+                            anatomy_core::Side::Left => Some("L"),
+                            anatomy_core::Side::Right => Some("R"),
+                            anatomy_core::Side::None => None,
+                        };
+                        let (full_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(row_w, row_h), egui::Sense::hover());
+                        let rect = Rect::from_min_max(
+                            pos2(full_rect.min.x + indent, full_rect.min.y),
+                            full_rect.max,
+                        );
+                        let resp = ui.interact(
+                            rect,
+                            egui::Id::unique(("sys_struct", id)),
+                            egui::Sense::click(),
+                        );
+                        theme::paint_brutal(ui, rect, &resp, selected, true, theme::RADIUS_SM);
+                        let content = rect.translate(theme::press_offset(&resp, true));
+                        let row_hovered = ui.rect_contains_pointer(rect);
+                        let fg = if selected {
+                            theme::ON_ACCENT
+                        } else if !visible {
+                            theme::TEXT_DIM
+                        } else if variant {
+                            theme::VARIANT_COLOR
+                        } else {
+                            theme::TEXT
+                        };
+
+                        let eye_size = 22.0;
+                        let eye_rect = Rect::from_min_size(
+                            pos2(
+                                rect.max.x - 5.0 - eye_size,
+                                rect.center().y - eye_size * 0.5,
+                            ),
+                            Vec2::splat(eye_size),
+                        );
+                        let var_w = if variant { 32.0 } else { 0.0 };
+                        let side_w = if side_badge.is_some() { 20.0 } else { 0.0 };
+                        let left = content.min.x + 10.0;
+                        let name_w = (rect.max.x - 5.0 - eye_size - 6.0 - var_w - side_w - left - 6.0)
+                            .max(20.0);
+                        let font = if selected {
+                            theme::semibold_font(theme::FONT_META)
+                        } else {
+                            FontId::new(theme::FONT_META, FontFamily::Proportional)
+                        };
+                        let painter = ui.painter();
+                        let galley = theme::trunc_galley(painter, &name, font, fg, name_w);
+                        painter.galley(
+                            pos2(left, content.center().y - galley.size().y * 0.5),
+                            galley,
+                            fg,
+                        );
+                        if let Some(badge) = side_badge {
+                            let b_x = rect.max.x - 5.0 - eye_size - 6.0 - var_w - 16.0;
+                            let b_color = if selected {
+                                theme::ON_ACCENT
+                            } else {
+                                theme::TEXT_FAINT
+                            };
+                            let bg = painter.layout_no_wrap(
+                                badge.to_owned(),
+                                FontId::new(theme::FONT_MICRO, FontFamily::Monospace),
+                                b_color,
+                            );
+                            painter.galley(
+                                pos2(b_x, content.center().y - bg.size().y * 0.5),
+                                bg,
+                                b_color,
+                            );
+                        }
+                        if variant {
+                            let tag_w = 28.0;
+                            let tag_h = 16.0;
+                            let tag_rect = Rect::from_min_size(
+                                pos2(
+                                    rect.max.x - 5.0 - eye_size - 6.0 - tag_w,
+                                    content.center().y - tag_h * 0.5,
+                                ),
+                                Vec2::new(tag_w, tag_h),
+                            );
+                            painter.rect_filled(
+                                tag_rect,
+                                egui::CornerRadius::same(theme::RADIUS_SM),
+                                theme::BG_DEEP,
+                            );
+                            painter.rect_stroke(
+                                tag_rect,
+                                egui::CornerRadius::same(theme::RADIUS_SM),
+                                Stroke::new(theme::BORDER_W, theme::OUTLINE),
+                                egui::StrokeKind::Inside,
+                            );
+                            let tg = painter.layout_no_wrap(
+                                "var".to_owned(),
+                                FontId::new(theme::FONT_MICRO, FontFamily::Monospace),
+                                theme::VARIANT_COLOR,
+                            );
+                            painter.galley(
+                                pos2(
+                                    tag_rect.center().x - tg.size().x * 0.5,
+                                    tag_rect.center().y - tg.size().y * 0.5,
+                                ),
+                                tg,
+                                theme::VARIANT_COLOR,
+                            );
+                        }
+
+                        if row_hovered {
+                            hovered = Some(id);
+                        }
+                        if !visible || row_hovered || selected {
+                            let state_icon = if visible { Icon::Eye } else { Icon::EyeOff };
+                            let gc = if selected {
+                                theme::ON_ACCENT
+                            } else if visible {
+                                theme::TEXT_DIM
+                            } else {
+                                theme::TEXT_FAINT
+                            };
+                            let mut child = ui.new_child(
+                                UiBuilder::new()
+                                    .id_salt(("row_eye", id))
+                                    .max_rect(eye_rect)
+                                    .layout(Layout::left_to_right(Align::Center)),
+                            );
+                            if theme::icon_button(&mut child, state_icon, eye_size, gc, false, true)
+                                .on_hover_text(tr(lang, "Show / hide", "Hiện / ẩn"))
+                                .clicked()
+                            {
+                                toggle_vis = Some(id);
+                            }
+                        }
+                        let pointer_in_eye = ui.rect_contains_pointer(eye_rect);
+                        if !pointer_in_eye {
+                            if resp.clicked() {
+                                pick = Some((id, false));
+                            }
+                            if resp.double_clicked() {
+                                pick = Some((id, true));
+                            }
+                        }
+                        if resp.hovered() && !pointer_in_eye {
+                            resp.on_hover_cursor(CursorIcon::PointingHand);
+                        }
                     }
-                    if resp.double_clicked() {
-                        pick = Some((id, true));
-                    }
-                }
-                if resp.hovered() && !pointer_in_eye {
-                    resp.on_hover_cursor(CursorIcon::PointingHand);
                 }
                 ui.add_space(row_gap);
             }
         });
 
+        if let Some(node) = toggle_folder {
+            if !self.sys_tree_expanded.remove(&node) {
+                self.sys_tree_expanded.insert(node);
+            }
+        }
+        if let Some((node, vis)) = set_folder_vis {
+            if let Some(data) = self.data.as_ref() {
+                let anatomy = data.anatomy();
+                self.scene.set_node_visible(anatomy, node, vis);
+            }
+        }
         if let Some(h) = hovered {
             self.scene.set_hovered(Some(h));
         }
@@ -711,7 +923,6 @@ impl App {
             if focus {
                 self.tool = Tool::Select;
             }
-            self.sys_seen_selection = Some(id);
             self.sys_scroll_to = None;
         }
     }

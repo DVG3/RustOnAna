@@ -11,6 +11,7 @@
 mod detail;
 mod glb;
 mod pack;
+mod reorg;
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -27,7 +28,8 @@ fn main() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("pack") => match args.get(1).map(String::as_str) {
             Some("build") => cmd_pack_build(&args[2..]),
-            _ => bail!("usage: anatomy-cli pack build [--raw DIR] [--out DIR] [--error F] [--ratio F]"),
+            Some("reorganize") => cmd_pack_reorganize(&args[2..]),
+            _ => bail!("usage: anatomy-cli pack <build|reorganize> [options]"),
         },
         Some("i18n") => match args.get(1).map(String::as_str) {
             Some("export-names") => cmd_export_names(&args[2..]),
@@ -73,6 +75,11 @@ fn cmd_pack_build(args: &[String]) -> Result<()> {
     }
     opts.overrides = arg(args, "--overrides").map(PathBuf::from);
     pack::build(&opts)
+}
+
+fn cmd_pack_reorganize(args: &[String]) -> Result<()> {
+    let dir = pack_dir(args);
+    reorg::reorganize_pack(&dir)
 }
 
 fn cmd_detail_levels(args: &[String]) -> Result<()> {

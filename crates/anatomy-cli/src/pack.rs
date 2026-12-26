@@ -293,6 +293,13 @@ impl TreeBuilder {
         id
     }
 
+    fn root_of(&self, mut id: u32) -> u32 {
+        while let Some(p) = self.nodes[id as usize].parent {
+            id = p;
+        }
+        id
+    }
+
     fn other_bucket(&mut self, root: u32) -> u32 {
         if let Some(&id) = self.fallback_nodes.get(&root) {
             return id;
@@ -844,7 +851,11 @@ pub fn build(opts: &BuildOpts) -> Result<()> {
         }
         regions.sort_unstable();
 
-        // primary node: deepest Group node (bonus tree, non-region, non-reference)
+        // primary node: deepest Group node within the structure's own system root
+        let allowed_roots: HashSet<u32> = sys_set
+            .iter()
+            .map(|&si| tb.system_roots[si as usize])
+            .collect();
         let mut best: Option<(u16, u32)> = None;
         for c in &s.collections {
             if tb.region_set.contains(c) || tb.reference_set.contains(c) {
@@ -852,7 +863,9 @@ pub fn build(opts: &BuildOpts) -> Result<()> {
             }
             if let Some(&ni) = tb.collection_node.get(c) {
                 let n = &tb.nodes[ni as usize];
-                if n.kind == NodeKind::Group {
+                if n.kind == NodeKind::Group
+                    && (allowed_roots.is_empty() || allowed_roots.contains(&tb.root_of(ni)))
+                {
                     let take = match best {
                         None => true,
                         Some((bd, bi)) => n.depth > bd || (n.depth == bd && ni < bi),

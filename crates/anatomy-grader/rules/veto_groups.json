@@ -1,0 +1,17 @@
+{
+  "groups": [
+    ["anterior", "posterior"],
+    ["superior", "inferior"],
+    ["medial", "lateral"],
+    ["deep", "superficial"],
+    ["proximal", "distal"],
+    ["palmar", "dorsal"],
+    ["plantar", "dorsal"],
+    ["internal", "external"],
+    ["flexor", "extensor"],
+    ["abductor", "adductor"],
+    ["afferent", "efferent"],
+    ["ascending", "descending"],
+    ["left", "right"]
+  ]
+}

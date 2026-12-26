@@ -10,3 +10,9 @@
 **/*.rs.bk
 *.pdb
 .DS_Store
+/android/.gradle
+/android/.kotlin
+/android/build
+/android/app/build
+/android/app/src/main/jniLibs
+/android/local.properties

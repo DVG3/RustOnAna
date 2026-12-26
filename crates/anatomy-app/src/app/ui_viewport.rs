@@ -4,6 +4,7 @@
 use super::{App, Tool, reset_scene};
 use crate::exam::{Phase, Question};
 use crate::icons::{self, Icon};
+use crate::store::ExamKind;
 use crate::theme::{self, tr};
 use anatomy_core::project_to_screen;
 use eframe::egui::{
@@ -26,7 +27,7 @@ pub(super) fn highlight_pulse(t: f64) -> f32 {
 /// selection tint). Landmark questions have no glow target.
 fn feedback_correct_structure(res: &crate::exam::QResult) -> Option<u32> {
     match &res.question {
-        Question::Structure { target } => Some(*target),
+        Question::Structure { target, .. } => Some(*target),
         Question::Landmark { .. } => None,
     }
 }
@@ -73,6 +74,12 @@ impl App {
                         .results
                         .last()
                         .and_then(feedback_correct_structure)
+                } else if exam.session.phase == Phase::Answering
+                    && exam.session.config.kind != ExamKind::Locate
+                {
+                    // Writing / Multiple choice: the structure to name glows
+                    // while the student exposes it with Knife and answers.
+                    exam.session.current().and_then(|q| q.structure_target())
                 } else {
                     None
                 }
@@ -115,10 +122,13 @@ impl App {
         click_pos: Pos2,
         pins: &[(u32, Pos2)],
     ) {
-        let exam_info = self
-            .exam
-            .as_ref()
-            .map(|e| (e.session.phase, e.session.current().cloned()));
+        let exam_info = self.exam.as_ref().map(|e| {
+            (
+                e.session.phase,
+                e.session.config.kind,
+                e.session.current().cloned(),
+            )
+        });
 
         // Pin hit test in study mode (Select / Landmark tools).
         if exam_info.is_none() && matches!(self.tool, Tool::Select | Tool::Landmark) {
@@ -136,14 +146,23 @@ impl App {
         let picked: Option<u32> = self.pick_structure(vp, px, size);
 
         // ---- exam mode ---------------------------------------------------
-        if let Some((phase, question)) = exam_info {
+        if let Some((phase, kind, question)) = exam_info {
             if self.tool == Tool::Knife {
                 // Knife works while answering and after answer feedback so the
                 // student can hide blocking structures and inspect the answer.
+                // In Writing / Multiple choice the highlighted target itself is
+                // protected; every other structure can still be cut.
                 if matches!(phase, Phase::Answering | Phase::Feedback)
                     && let Some(id) = picked
                 {
-                    self.scene.knife_hide(id);
+                    let protected = kind != ExamKind::Locate
+                        && question
+                            .as_ref()
+                            .and_then(|q| q.structure_target())
+                            == Some(id);
+                    if !protected {
+                        self.scene.knife_hide(id);
+                    }
                 }
                 return;
             }
@@ -152,7 +171,9 @@ impl App {
             }
             match question {
                 Some(Question::Structure { .. }) => {
-                    self.scene.select(picked);
+                    if kind == ExamKind::Locate {
+                        self.scene.select(picked);
+                    }
                 }
                 Some(Question::Landmark { .. }) => {
                     if let Some(id) = picked {
@@ -209,17 +230,21 @@ impl App {
         let painter = ui.painter_at(rect);
 
         // Bottom-right overlay: undo / redo / reset camera / show all / help,
-        // next to the gizmo.
-        let gizmo_center = pos2(rect.right() - 46.0, rect.bottom() - 46.0);
-        let overlay_btn = 26.0_f32;
-        let overlay_pad = 4.0_f32;
-        let overlay_gap = 4.0_f32;
+        // next to the gizmo. Touch devices get larger targets.
+        let touch = cfg!(target_os = "android");
+        let gizmo_center = pos2(
+            rect.right() - if touch { 48.0 } else { 46.0 },
+            rect.bottom() - if touch { 48.0 } else { 46.0 },
+        );
+        let overlay_btn = if touch { 42.0 } else { 26.0 };
+        let overlay_pad = if touch { 5.0 } else { 4.0 };
+        let overlay_gap = if touch { 5.0 } else { 4.0 };
         let overlay_count = 5.0_f32;
         let overlay_width =
             overlay_btn * overlay_count + overlay_gap * (overlay_count - 1.0) + overlay_pad * 2.0;
         let overlay_group = Rect::from_min_size(
             pos2(
-                rect.right() - 80.0 - overlay_width,
+                rect.right() - if touch { 88.0 } else { 80.0 } - overlay_width,
                 gizmo_center.y - (overlay_btn + overlay_pad * 2.0) * 0.5,
             ),
             vec2(overlay_width, overlay_btn + overlay_pad * 2.0),
@@ -232,7 +257,22 @@ impl App {
             let wrap = help_width - 24.0;
             let heading_font = theme::semibold_font(theme::FONT_MICRO);
             let body_font = FontId::new(theme::FONT_META, egui::FontFamily::Proportional);
-            let view_lines: Vec<String> = if self.store.settings.touchpad {
+            let view_lines: Vec<String> = if cfg!(target_os = "android") {
+                vec![
+                    tr(
+                        lang,
+                        "Orbit: one-finger drag  ·  Pan: two-finger drag",
+                        "Xoay: kéo một ngón  ·  Di chuyển: kéo hai ngón",
+                    )
+                    .to_owned(),
+                    tr(
+                        lang,
+                        "Zoom: pinch  ·  Tap: select  ·  Double-tap: focus",
+                        "Thu phóng: chụm hai ngón  ·  Chạm: chọn  ·  Chạm đúp: lấy nét",
+                    )
+                    .to_owned(),
+                ]
+            } else if self.store.settings.touchpad {
                 vec![
                     tr(
                         lang,
@@ -311,8 +351,8 @@ impl App {
                         .to_owned(),
                         tr(
                             lang,
-                            "Knife (K) works while answering and after feedback to hide structures; model resets each question",
-                            "Dao mổ (K) dùng được khi trả lời và sau phản hồi để ẩn cấu trúc; model đặt lại mỗi câu",
+                            "Knife (K) works while answering and after feedback to hide structures; visible systems reset each question, hidden ones stay untouched",
+                            "Dao mổ (K) dùng được khi trả lời và sau phản hồi để ẩn cấu trúc; hệ đang hiện đặt lại mỗi câu, hệ đang ẩn giữ nguyên",
                         )
                         .to_owned(),
                         tr(
@@ -366,7 +406,24 @@ impl App {
         let mods = ui.input(|i| i.modifiers);
         let delta = resp.drag_delta();
         let mut camera_interacting = resp.dragged();
-        if delta != Vec2::ZERO {
+        let multi_touch = ui.input(|i| i.multi_touch());
+        let two_finger = multi_touch.filter(|m| m.num_touches >= 2);
+        let touch_dragging =
+            resp.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.any_touches());
+
+        if let Some(mt) = two_finger {
+            // Two-finger gesture: pinch to zoom, drag to pan. Suppress the
+            // single-finger orbit while two fingers are on the glass.
+            if (mt.zoom_delta - 1.0).abs() > 1e-4 {
+                self.cam.distance_goal = (self.cam.distance_goal / mt.zoom_delta).clamp(0.10, 6.5);
+            }
+            if mt.translation_delta != Vec2::ZERO {
+                let d = mt.translation_delta;
+                self.cam.pan(d.x, d.y, rect.height());
+            }
+            self.last_hover_pick = None;
+            camera_interacting = true;
+        } else if delta != Vec2::ZERO {
             let orbit_drag = resp.dragged_by(egui::PointerButton::Middle)
                 || resp.dragged_by(egui::PointerButton::Secondary)
                 || (resp.dragged_by(egui::PointerButton::Primary) && mods.alt);
@@ -383,10 +440,22 @@ impl App {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::AllScroll);
                 self.last_hover_pick = None;
                 camera_interacting = true;
+            } else if touch_dragging {
+                // One-finger touch drag orbits the model, matching the
+                // familiar "grab and turn" gesture on a tablet.
+                self.cam.orbit(delta.x * 1.15, delta.y * 1.15);
+                self.last_hover_pick = None;
+                camera_interacting = true;
             }
         }
         if resp.hovered() {
-            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
+            let (scroll, zoom) = ui.input(|i| {
+                if two_finger.is_some() {
+                    (Vec2::ZERO, 1.0)
+                } else {
+                    (i.smooth_scroll_delta, i.zoom_delta())
+                }
+            });
             if self.store.settings.touchpad {
                 // Touchpad mode: two-finger swipe orbits, Shift+swipe pans,
                 // and two-finger pinch (or Ctrl+wheel pinch) zooms.
@@ -521,7 +590,10 @@ impl App {
                 self.exam.as_ref().and_then(|e| e.session.current()),
             ) {
                 (None, _) => true,
-                (Some(Phase::Answering), Some(Question::Structure { .. })) => true,
+                (Some(Phase::Answering), Some(Question::Structure { .. })) => self
+                    .exam
+                    .as_ref()
+                    .is_some_and(|e| e.session.config.kind == ExamKind::Locate),
                 _ => false,
             };
         let hover_px = resp
@@ -909,43 +981,52 @@ impl App {
         let hint_gap = 6.0_f32;
         let hint_pad_x = 9.0_f32;
         let hint_pad_y = 5.0_f32;
-        let hint_rect = Rect::from_min_size(
-            pos2(
-                rect.min.x + 12.0,
-                rect.bottom() - 12.0 - (hint_galley.size().y + hint_pad_y * 2.0),
-            ),
-            vec2(
-                hint_galley.size().x + hint_icon + hint_gap + hint_pad_x * 2.0,
-                hint_galley.size().y + hint_pad_y * 2.0,
-            ),
-        );
-        painter.rect_filled(
-            hint_rect,
-            CornerRadius::same(theme::RADIUS_MD),
-            theme::OVERLAY_BG,
-        );
-        painter.rect_stroke(
-            hint_rect,
-            CornerRadius::same(theme::RADIUS_MD),
-            Stroke::new(theme::BORDER_W, theme::OVERLAY_BORDER),
-            StrokeKind::Inside,
-        );
-        let hint_icon_rect = Rect::from_center_size(
-            pos2(
-                hint_rect.min.x + hint_pad_x + hint_icon * 0.5,
-                hint_rect.center().y,
-            ),
-            Vec2::splat(hint_icon),
-        );
-        icons::draw(&painter, hint_icon_rect, self.tool.icon(), theme::TEXT_DIM);
-        painter.galley(
-            pos2(
-                hint_rect.min.x + hint_pad_x + hint_icon + hint_gap,
-                hint_rect.center().y - hint_galley.size().y * 0.5,
-            ),
-            hint_galley,
-            theme::TEXT_DIM,
-        );
+        // On touch devices the hint strip is hidden when the viewport is too
+        // narrow to fit it beside the enlarged button overlay.
+        let show_hint = !cfg!(target_os = "android") || rect.width() >= 760.0;
+        let hint_rect = if show_hint {
+            Rect::from_min_size(
+                pos2(
+                    rect.min.x + 12.0,
+                    rect.bottom() - 12.0 - (hint_galley.size().y + hint_pad_y * 2.0),
+                ),
+                vec2(
+                    hint_galley.size().x + hint_icon + hint_gap + hint_pad_x * 2.0,
+                    hint_galley.size().y + hint_pad_y * 2.0,
+                ),
+            )
+        } else {
+            Rect::NOTHING
+        };
+        if show_hint {
+            painter.rect_filled(
+                hint_rect,
+                CornerRadius::same(theme::RADIUS_MD),
+                theme::OVERLAY_BG,
+            );
+            painter.rect_stroke(
+                hint_rect,
+                CornerRadius::same(theme::RADIUS_MD),
+                Stroke::new(theme::BORDER_W, theme::OVERLAY_BORDER),
+                StrokeKind::Inside,
+            );
+            let hint_icon_rect = Rect::from_center_size(
+                pos2(
+                    hint_rect.min.x + hint_pad_x + hint_icon * 0.5,
+                    hint_rect.center().y,
+                ),
+                Vec2::splat(hint_icon),
+            );
+            icons::draw(&painter, hint_icon_rect, self.tool.icon(), theme::TEXT_DIM);
+            painter.galley(
+                pos2(
+                    hint_rect.min.x + hint_pad_x + hint_icon + hint_gap,
+                    hint_rect.center().y - hint_galley.size().y * 0.5,
+                ),
+                hint_galley,
+                theme::TEXT_DIM,
+            );
+        }
 
         // ---- hovered structure label near the cursor (study mode only) --------
         if self.exam.is_none() {
@@ -1045,17 +1126,23 @@ mod tests {
             correct,
             timed_out: false,
             ratio: None,
+            typed: None,
+            grade: None,
+        };
+        let structure = |target: u32| Question::Structure {
+            target,
+            options: Vec::new(),
         };
         assert_eq!(
-            feedback_correct_structure(&result(Question::Structure { target: 5 }, Some(3), false)),
+            feedback_correct_structure(&result(structure(5), Some(3), false)),
             Some(5)
         );
         assert_eq!(
-            feedback_correct_structure(&result(Question::Structure { target: 5 }, Some(5), true)),
+            feedback_correct_structure(&result(structure(5), Some(5), true)),
             Some(5)
         );
         assert_eq!(
-            feedback_correct_structure(&result(Question::Structure { target: 5 }, None, false)),
+            feedback_correct_structure(&result(structure(5), None, false)),
             Some(5)
         );
         assert_eq!(

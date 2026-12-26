@@ -3,8 +3,10 @@ resolver = "3"
 members = [
     "crates/anatomy-core",
     "crates/anatomy-data",
+    "crates/anatomy-grader",
     "crates/anatomy-render",
     "crates/anatomy-app",
+    "crates/anatomy-android",
     "crates/anatomy-cli",
 ]
 
@@ -16,11 +18,12 @@ rust-version = "1.95"
 [workspace.dependencies]
 anatomy-core = { path = "crates/anatomy-core" }
 anatomy-data = { path = "crates/anatomy-data" }
+anatomy-grader = { path = "crates/anatomy-grader" }
 anatomy-render = { path = "crates/anatomy-render" }
 
 anyhow = "1"
 bytemuck = { version = "1", features = ["derive"] }
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "clipboard", "links", "system_fonts", "accesskit"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "clipboard", "links", "system_fonts"] }
 egui = "0.38"
 env_logger = "0.11"
 glam = { version = "0.34", features = ["bytemuck"] }

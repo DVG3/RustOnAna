@@ -17,11 +17,14 @@ mod ui_viewport;
 use crate::data::Loaded;
 use crate::exam::{self, ExamSession, Phase, Tick};
 use crate::icons::Icon;
-use crate::store::{ExamConfig, Landmark, LandmarkKind, PoolMode, Store, default_store_path};
+use crate::store::{
+    ExamConfig, ExamKind, Landmark, LandmarkKind, PoolMode, Store, default_store_path,
+};
 use crate::theme::{self, tr};
 use crate::tree;
 use anatomy_core::{Anatomy, Lang, OrbitCamera, SceneState, SearchHit};
 use anatomy_data::LoadedPack;
+use anatomy_grader::Grader;
 use anatomy_render::Renderer;
 use eframe::egui::{self, Align, Key, Layout, Margin, RichText};
 use glam::Vec3;
@@ -68,6 +71,35 @@ impl Tool {
         }
     }
     pub fn hint(self, lang: Lang) -> &'static str {
+        if cfg!(target_os = "android") {
+            return match self {
+                Tool::Select => tr(
+                    lang,
+                    "Tap a structure to select it (double-tap to focus)",
+                    "Chạm vào cấu trúc để chọn (chạm đúp để lấy nét)",
+                ),
+                Tool::Knife => tr(
+                    lang,
+                    "Tap a structure to hide it. Undo / Redo buttons sit in the 3D view corner",
+                    "Chạm vào cấu trúc để ẩn. Nút Hoàn tác / Làm lại nằm ở góc khung 3D",
+                ),
+                Tool::Fade => tr(
+                    lang,
+                    "Tap a structure to toggle 30% fade. Undo / Redo buttons sit in the 3D view corner",
+                    "Chạm vào cấu trúc để bật/tắt mờ 30%. Nút Hoàn tác / Làm lại nằm ở góc khung 3D",
+                ),
+                Tool::Isolate => tr(
+                    lang,
+                    "Tap a structure to show only it; tap it again or press Back to exit isolate",
+                    "Chạm vào cấu trúc để chỉ hiện nó; chạm lại hoặc nhấn Quay lại để thoát",
+                ),
+                Tool::Landmark => tr(
+                    lang,
+                    "Tap a surface to drop a landmark pin",
+                    "Chạm lên bề mặt để ghim điểm mốc",
+                ),
+            };
+        }
         match self {
             Tool::Select => tr(
                 lang,
@@ -99,6 +131,35 @@ impl Tool {
 
     /// One-line usage hint for the viewport status strip.
     pub fn short_hint(self, lang: Lang) -> &'static str {
+        if cfg!(target_os = "android") {
+            return match self {
+                Tool::Select => tr(
+                    lang,
+                    "Tap to select · double-tap to focus",
+                    "Chạm để chọn · chạm đúp để lấy nét",
+                ),
+                Tool::Knife => tr(
+                    lang,
+                    "Tap to hide a structure · Undo / Redo in the corner",
+                    "Chạm để ẩn cấu trúc · Hoàn tác / Làm lại ở góc",
+                ),
+                Tool::Fade => tr(
+                    lang,
+                    "Tap to toggle 30% fade",
+                    "Chạm để bật/tắt mờ 30%",
+                ),
+                Tool::Isolate => tr(
+                    lang,
+                    "Tap to show only that structure · Back to exit",
+                    "Chạm để chỉ hiện cấu trúc đó · Quay lại để thoát",
+                ),
+                Tool::Landmark => tr(
+                    lang,
+                    "Tap a surface to place a landmark pin",
+                    "Chạm lên bề mặt để ghim điểm mốc",
+                ),
+            };
+        }
         match self {
             Tool::Select => tr(
                 lang,
@@ -186,6 +247,12 @@ pub enum ExamPrompt {
 pub struct ExamRuntime {
     pub session: ExamSession,
     pub exit_confirm: bool,
+    /// Offline grader built once per exam session from the loaded pack.
+    pub grader: Option<Grader>,
+    /// Writing: text currently typed in the answer box.
+    pub draft: String,
+    /// Multiple choice: selected option id, if any.
+    pub selected_choice: Option<u32>,
 }
 
 /// Study-mode scene/camera state saved when an exam starts so leaving the exam
@@ -243,13 +310,71 @@ pub fn hide_reference_nodes(anatomy: &Anatomy, scene: &mut SceneState) {
 /// Reset the scene to the clean default anatomy view (all systems visible,
 /// helper overlays/fascia/reference nodes hidden), with no selection / hover /
 /// fade / isolate and a fresh knife history. Used by the viewport "Show all"
-/// action and by every exam scene reset (start, next question, review wrong).
+/// action and by exam start / wrong-answer review.
 pub fn reset_scene(anatomy: &Anatomy, scene: &mut SceneState) {
     scene.show_all();
     scene.select(None);
     scene.set_hovered(None);
     apply_default_visibility(anatomy, scene);
     hide_reference_nodes(anatomy, scene);
+}
+
+/// Per-question exam reset: restore only the systems that are currently
+/// visible (undo knife cuts / fades on them), keep every hidden system exactly
+/// as the student left it, re-hide default overlays/reference helpers and clear
+/// the undo history.
+pub fn reset_visible_systems(anatomy: &Anatomy, scene: &mut SceneState) {
+    // Leaving isolate first restores the snapshot taken before isolating, so
+    // systems that were hidden before stay hidden with their state intact.
+    if scene.is_isolating().is_some() {
+        scene.exit_isolate();
+    }
+    let counts = tree::visibility_counts(anatomy, scene);
+    // Helper nodes (reference overlays, dense fascia sheets) that were hidden
+    // before this reset must stay hidden if the student did not turn them on.
+    let helper_hidden: Vec<u32> = anatomy
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| {
+            node.kind == anatomy_core::NodeKind::Reference
+                || node.slug.eq_ignore_ascii_case("fascia")
+        })
+        .filter_map(|(i, _)| {
+            let (vis, total) = counts.get(i).copied().unwrap_or((0, 0));
+            (total > 0 && vis == 0).then_some(i as u32)
+        })
+        .collect();
+    let mut visible_ids: Vec<u32> = Vec::new();
+    for &root in &anatomy.roots {
+        let (vis, total) = counts.get(root as usize).copied().unwrap_or((0, 0));
+        if total == 0 || vis == 0 {
+            continue;
+        }
+        visible_ids.extend(tree::root_structure_ids(anatomy, root));
+    }
+    scene.reset_structures(&visible_ids);
+    for node in helper_hidden {
+        scene.set_node_visible(anatomy, node, false);
+    }
+    scene.select(None);
+    scene.set_hovered(None);
+}
+
+/// Turn a structure's whole system back on when it is completely hidden, so
+/// the Writing / Multiple-choice prompt has a visible highlighted target.
+pub fn show_structure_system_if_hidden(anatomy: &Anatomy, scene: &mut SceneState, id: u32) {
+    if let Some(root) = tree::root_of_structure(anatomy, id) {
+        let ids = tree::root_structure_ids(anatomy, root);
+        if !ids.is_empty() && ids.iter().all(|&sid| !scene.is_visible(sid)) {
+            scene.set_node_visible(anatomy, root, true);
+        }
+    }
+    // Safety net for default-hidden sub-nodes (e.g. fascia) inside a visible
+    // system: the highlighted target itself must always be rendered.
+    if anatomy.structures.get(id as usize).is_some() && !scene.is_visible(id) {
+        scene.set_visible(id, true);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -263,11 +388,27 @@ pub fn system_level_key(sys: &anatomy_core::SystemInfo) -> String {
     format!("sys:{}", sys.number)
 }
 
+/// Stage reported by the background pack loader.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LoadStage {
+    /// Android only: copying the bundled pack out of the APK (0..=100%).
+    Preparing(u8),
+    /// Parsing metadata and geometry.
+    Loading,
+}
+
+/// Messages sent from the loader thread to the UI.
+pub enum LoadMsg {
+    Stage(LoadStage),
+    Done(Result<LoadedPack, String>),
+}
+
 pub struct App {
     pub lang: Lang,
 
     // ---- loading / GPU -------------------------------------------------
-    pub rx: Option<Receiver<Result<LoadedPack, String>>>,
+    pub rx: Option<Receiver<LoadMsg>>,
+    pub load_stage: LoadStage,
     pub data: Option<Loaded>,
     pub renderer: Option<Renderer>,
     pub tex_id: Option<egui::TextureId>,
@@ -283,18 +424,18 @@ pub struct App {
     pub nav_mode: NavMode,
     /// Root node whose structures are open in the second chooser pane.
     pub active_system: Option<u32>,
+    /// Expanded folder nodes inside the second chooser pane.
+    pub sys_tree_expanded: HashSet<u32>,
     /// Structure to reveal in the system pane on the next render.
     pub sys_scroll_to: Option<u32>,
-    /// Selection already reflected in the chooser panes.
-    pub sys_seen_selection: Option<u32>,
     pub search_query: String,
     pub search_results: Vec<SearchHit>,
     pub search_dirty: bool,
     pub filter_systems: HashSet<u16>,
     pub only_visible: bool,
     pub filters_open: bool,
+    /// User-controlled details panel; selecting a structure never auto-opens it.
     pub inspector_open: bool,
-    pub inspector_seen_selection: Option<u32>,
     pub help_open: bool,
 
     // ---- store ---------------------------------------------------------
@@ -325,6 +466,8 @@ pub struct App {
     pub last_hover_pos: Option<(f32, f32)>,
     /// True while the last frame was rendered in low-cost moving mode.
     pub fast_render_active: bool,
+    #[cfg(target_os = "android")]
+    pub last_screen_log: Option<(u32, u32, u32)>,
 }
 
 impl App {
@@ -336,11 +479,27 @@ impl App {
             "vi" => Lang::Vi,
             _ => Lang::En,
         };
-        let (tx, rx) = channel();
+        let (tx, rx) = channel::<LoadMsg>();
         let pack_dir = resolve_pack_dir();
+        let initial_stage = if cfg!(target_os = "android") {
+            LoadStage::Preparing(0)
+        } else {
+            LoadStage::Loading
+        };
         log::info!("loading pack from {}", pack_dir.display());
         std::thread::spawn(move || {
             let t = Instant::now();
+            #[cfg(target_os = "android")]
+            {
+                if let Err(e) = crate::platform::prepare_pack(&mut |pct| {
+                    let _ = tx.send(LoadMsg::Stage(LoadStage::Preparing(pct)));
+                }) {
+                    log::error!("preparing bundled pack failed: {e:#}");
+                    let _ = tx.send(LoadMsg::Done(Err(format!("{e:#}"))));
+                    return;
+                }
+            }
+            let _ = tx.send(LoadMsg::Stage(LoadStage::Loading));
             let res = anatomy_data::loader::load_pack(&pack_dir).map_err(|e| format!("{e:#}"));
             match &res {
                 Ok(p) => log::info!(
@@ -351,7 +510,7 @@ impl App {
                 ),
                 Err(e) => log::error!("pack load failed: {e}"),
             }
-            let _ = tx.send(res);
+            let _ = tx.send(LoadMsg::Done(res));
         });
 
         let preset_idx = if store.presets.is_empty() {
@@ -373,6 +532,7 @@ impl App {
         Self {
             lang,
             rx: Some(rx),
+            load_stage: initial_stage,
             data: None,
             renderer: None,
             tex_id: None,
@@ -383,8 +543,8 @@ impl App {
             tool: Tool::Select,
             nav_mode,
             active_system: None,
+            sys_tree_expanded: HashSet::new(),
             sys_scroll_to: None,
-            sys_seen_selection: None,
             search_query: String::new(),
             search_results: Vec::new(),
             search_dirty: true,
@@ -392,7 +552,6 @@ impl App {
             only_visible: false,
             filters_open: false,
             inspector_open: false,
-            inspector_seen_selection: None,
             help_open: false,
             store,
             store_path,
@@ -413,6 +572,8 @@ impl App {
             last_hover_pick: None,
             last_hover_pos: None,
             fast_render_active: false,
+            #[cfg(target_os = "android")]
+            last_screen_log: None,
         }
     }
 
@@ -712,8 +873,8 @@ impl App {
         self.scene = SceneState::new(n);
         apply_default_visibility(loaded.anatomy(), &mut self.scene);
         self.active_system = None;
+        self.sys_tree_expanded.clear();
         self.sys_scroll_to = None;
-        self.sys_seen_selection = None;
         self.spec_expanded = tree::expand_all(loaded.anatomy());
         self.search_dirty = true;
         self.last_hover_pick = None;
@@ -896,7 +1057,15 @@ impl App {
         if pool.total() == 0 {
             return;
         }
-        let questions = exam::build_questions(data.anatomy(), &pool, &self.store.landmarks);
+        let kind = cfg.kind;
+        let grader = Some(crate::exam_grader::build_grader(data.anatomy()));
+        let questions = exam::build_questions(
+            data.anatomy(),
+            &pool,
+            &self.store.landmarks,
+            kind,
+            grader.as_ref(),
+        );
         self.exam_dialog_open = false;
         self.confirm_start_save = false;
         self.exam_prompt = ExamPrompt::None;
@@ -931,7 +1100,30 @@ impl App {
         self.exam = Some(ExamRuntime {
             session: ExamSession::new(cfg, questions),
             exit_confirm: false,
+            grader,
+            draft: String::new(),
+            selected_choice: None,
         });
+        if kind != ExamKind::Locate {
+            self.ensure_prompt_target_visible();
+        }
+    }
+
+    /// Writing / Multiple choice highlight the current structure, so make sure
+    /// its system is turned on if it was hidden.
+    fn ensure_prompt_target_visible(&mut self) {
+        let Some(data) = self.data.as_ref() else {
+            return;
+        };
+        let target = self.exam.as_ref().and_then(|e| {
+            if e.session.config.kind == ExamKind::Locate || e.session.phase != Phase::Answering {
+                return None;
+            }
+            e.session.current().and_then(|q| q.structure_target())
+        });
+        if let Some(target) = target {
+            show_structure_system_if_hidden(data.anatomy(), &mut self.scene, target);
+        }
     }
 
     pub fn submit_answer(&mut self, timed_out: bool) {
@@ -939,12 +1131,29 @@ impl App {
             return;
         };
         let selected = self.scene.selected;
-        let point = self.exam.as_ref().and_then(|e| e.session.chosen_point);
         let Some(exam) = self.exam.as_mut() else {
             return;
         };
-        exam.session
-            .submit(data.anatomy(), selected, point, timed_out);
+        let kind = exam.session.config.kind;
+        let point = exam.session.chosen_point;
+        let is_landmark = exam.session.current().map_or(false, |q| q.is_landmark());
+        let input = if is_landmark {
+            crate::exam::AnswerInput::Point(point)
+        } else {
+            match kind {
+                ExamKind::Locate => crate::exam::AnswerInput::Picked(selected),
+                ExamKind::MultipleChoice => {
+                    crate::exam::AnswerInput::Choice(exam.selected_choice)
+                }
+                ExamKind::Writing => crate::exam::AnswerInput::Text(exam.draft.as_str()),
+            }
+        };
+        let ExamRuntime {
+            session,
+            grader,
+            ..
+        } = exam;
+        session.submit(data.anatomy(), input, timed_out, grader.as_ref());
     }
 
     pub fn advance_question(&mut self) {
@@ -955,11 +1164,12 @@ impl App {
             return;
         }
         exam.session.next();
-        // Reset the model for the next question so knife cuts / fades / isolate
-        // from the previous question never hide the next answer. Reference
-        // helpers stay hidden.
+        exam.draft.clear();
+        exam.selected_choice = None;
+        // Reset only systems that are currently visible; hidden systems keep
+        // their cuts / fades exactly as the student left them.
         if let Some(data) = self.data.as_ref() {
-            reset_scene(data.anatomy(), &mut self.scene);
+            reset_visible_systems(data.anatomy(), &mut self.scene);
         } else {
             self.scene.select(None);
             self.scene.set_hovered(None);
@@ -968,6 +1178,7 @@ impl App {
         // exploring the previous feedback does not swallow the answer click.
         self.tool = Tool::Select;
         self.last_hover_pick = None;
+        self.ensure_prompt_target_visible();
     }
 
     pub fn review_wrong(&mut self) {
@@ -979,6 +1190,7 @@ impl App {
             return;
         }
         let cfg = exam.session.config.clone();
+        let kind = cfg.kind;
         if let Some(data) = self.data.as_ref() {
             reset_scene(data.anatomy(), &mut self.scene);
         } else {
@@ -990,10 +1202,17 @@ impl App {
         self.tool = Tool::Select;
         self.exam_systems_open = true;
         self.last_hover_pick = None;
+        let grader = self.exam.take().and_then(|e| e.grader);
         self.exam = Some(ExamRuntime {
             session: ExamSession::new(cfg, wrong),
             exit_confirm: false,
+            grader,
+            draft: String::new(),
+            selected_choice: None,
         });
+        if kind != ExamKind::Locate {
+            self.ensure_prompt_target_visible();
+        }
     }
 
     pub fn exit_exam(&mut self) {
@@ -1181,10 +1400,13 @@ impl App {
             if let Some(exam) = self.exam.as_ref() {
                 match exam.session.phase {
                     Phase::Answering => {
+                        let kind = exam.session.config.kind;
                         let ready = match exam.session.current() {
-                            Some(crate::exam::Question::Structure { .. }) => {
-                                self.scene.selected.is_some()
-                            }
+                            Some(crate::exam::Question::Structure { .. }) => match kind {
+                                ExamKind::Locate => self.scene.selected.is_some(),
+                                ExamKind::Writing => !exam.draft.trim().is_empty(),
+                                ExamKind::MultipleChoice => exam.selected_choice.is_some(),
+                            },
                             Some(crate::exam::Question::Landmark { .. }) => {
                                 exam.session.chosen_point.is_some()
                             }
@@ -1227,6 +1449,9 @@ impl App {
 }
 
 fn resolve_pack_dir() -> PathBuf {
+    if let Some(dir) = crate::platform::pack_dir() {
+        return dir;
+    }
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
@@ -1281,22 +1506,54 @@ fn resolve_pack_dir() -> PathBuf {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Poll the background pack loader.
-        if let Some(rx) = &self.rx {
-            match rx.try_recv() {
-                Ok(Ok(pack)) => {
-                    self.rx = None;
-                    self.on_pack_loaded(pack);
+        if self.rx.is_some() {
+            enum Ev {
+                Stage(LoadStage),
+                Done(Result<LoadedPack, String>),
+                Empty,
+                Gone,
+            }
+            let mut events = Vec::new();
+            if let Some(rx) = &self.rx {
+                loop {
+                    match rx.try_recv() {
+                        Ok(LoadMsg::Stage(stage)) => events.push(Ev::Stage(stage)),
+                        Ok(LoadMsg::Done(res)) => {
+                            events.push(Ev::Done(res));
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            events.push(Ev::Empty);
+                            break;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            events.push(Ev::Gone);
+                            break;
+                        }
+                    }
                 }
-                Ok(Err(e)) => {
-                    self.rx = None;
-                    self.load_err = Some(e);
-                }
-                Err(TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_millis(80));
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.rx = None;
-                    self.load_err = Some("loader thread stopped unexpectedly".to_owned());
+            }
+            for ev in events {
+                match ev {
+                    Ev::Stage(stage) => {
+                        self.load_stage = stage;
+                        ctx.request_repaint();
+                    }
+                    Ev::Done(Ok(pack)) => {
+                        self.rx = None;
+                        self.on_pack_loaded(pack);
+                    }
+                    Ev::Done(Err(e)) => {
+                        self.rx = None;
+                        self.load_err = Some(e);
+                    }
+                    Ev::Empty => {
+                        ctx.request_repaint_after(Duration::from_millis(80));
+                    }
+                    Ev::Gone => {
+                        self.rx = None;
+                        self.load_err = Some("loader thread stopped unexpectedly".to_owned());
+                    }
                 }
             }
         }
@@ -1332,6 +1589,56 @@ impl eframe::App for App {
             self.submit_answer(true);
         }
 
+        #[cfg(target_os = "android")]
+        {
+            use eframe::egui::Modifiers;
+            let rect = ctx.content_rect();
+            let ppp = ctx.pixels_per_point();
+            let key = (
+                rect.width().round() as u32,
+                rect.height().round() as u32,
+                (ppp * 100.0).round() as u32,
+            );
+            if self.last_screen_log != Some(key) {
+                log::info!(
+                    "screen rect {:.1}x{:.1} logical, pixels_per_point {:.3}, inner {:?}",
+                    rect.width(),
+                    rect.height(),
+                    ppp,
+                    ctx.input(|i| i.viewport().inner_rect)
+                );
+                self.last_screen_log = Some(key);
+            }
+            // Android Back arrives as BrowserBack; route it through the same
+            // Escape handling as desktop modals / help / isolate.
+            let back = ctx.input_mut(|i| {
+                let modifiers = Modifiers::NONE;
+                i.consume_key(modifiers, Key::BrowserBack)
+            });
+            if back {
+                let handles_escape = self.modal_open()
+                    || self.help_open
+                    || self.scene.selected.is_some()
+                    || self.scene.is_isolating().is_some();
+                if handles_escape {
+                    ctx.input_mut(|i| {
+                        i.events.push(egui::Event::Key {
+                            key: Key::Escape,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: Modifiers::NONE,
+                        });
+                    });
+                } else if let Some(exam) = self.exam.as_mut() {
+                    exam.exit_confirm = true;
+                } else {
+                    // Nothing left to dismiss: Back sends the app to the background.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+
         self.handle_shortcuts(ctx);
     }
 
@@ -1340,29 +1647,6 @@ impl eframe::App for App {
         if self.load_err.is_some() || self.data.is_none() || self.renderer.is_none() {
             self.ui_loading(ui);
             return;
-        }
-
-        // Auto-open the inspector when a structure becomes selected, and close
-        // it when the selection is cleared. A manual close stays closed until
-        // the selection changes.
-        if self.exam.is_none() && self.scene.selected != self.inspector_seen_selection {
-            self.inspector_seen_selection = self.scene.selected;
-            self.inspector_open = self.scene.selected.is_some();
-        }
-
-        // Follow the selection in the structure chooser: selecting in the
-        // viewport or from search opens the structure's system in the second
-        // pane and scrolls its row into view.
-        if self.exam.is_none() && self.scene.selected != self.sys_seen_selection {
-            self.sys_seen_selection = self.scene.selected;
-            if let (Some(data), Some(sel)) = (self.data.as_ref(), self.scene.selected) {
-                if let Some(s) = data.anatomy().structures.get(sel as usize) {
-                    if let Some(root) = tree::root_of_node(data.anatomy(), s.node) {
-                        self.active_system = Some(root);
-                        self.sys_scroll_to = Some(sel);
-                    }
-                }
-            }
         }
 
         let style = ctx.global_style();
@@ -1383,36 +1667,50 @@ impl eframe::App for App {
             .show(ui, |ui| self.ui_topbar(ui));
 
         let left_frame = theme::panel_frame(&style);
-        let left_resp = egui::Panel::left("left_panel")
-            .resizable(true)
-            .default_size(side_default)
-            .min_size(side_min)
-            .max_size(side_max)
-            .frame(left_frame)
-            .show(ui, |ui| {
-                if self.exam.is_some() {
-                    self.ui_exam_panel(ui);
-                } else {
-                    self.ui_sidebar(ui);
-                }
-            });
-        let left_w = left_resp.response.rect.width();
+        // On a touch tablet in portrait, opening the structure details panel
+        // hides the chooser column so the 3D viewport keeps a usable width.
+        let hide_left_for_inspector = cfg!(target_os = "android")
+            && avail_w < 960.0
+            && self.exam.is_none()
+            && self.inspector_open;
+        let left_resp = if hide_left_for_inspector {
+            None
+        } else {
+            Some(
+                egui::Panel::left("left_panel")
+                    .resizable(true)
+                    .default_size(side_default)
+                    .min_size(side_min)
+                    .max_size(side_max)
+                    .frame(left_frame)
+                    .show(ui, |ui| {
+                        if self.exam.is_some() {
+                            self.ui_exam_panel(ui);
+                        } else {
+                            self.ui_sidebar(ui);
+                        }
+                    }),
+            )
+        };
+        let left_w = left_resp.as_ref().map_or(0.0, |r| r.response.rect.width());
 
-        let show_inspector =
-            self.exam.is_none() && self.inspector_open && avail_w - side_default > 220.0;
+        let show_inspector = self.exam.is_none()
+            && self.inspector_open
+            && (hide_left_for_inspector || avail_w - side_default > 220.0);
         let right_default = if avail_w < 1240.0 { 280.0 } else { 320.0 };
 
         // Second chooser pane: all structures of the active system. Width is
         // clamped so the viewport keeps a usable strip; on narrow windows the
         // pane auto-collapses (active_system is kept and reopens when wider).
         let show_sys_pane = self.exam.is_none()
+            && !hide_left_for_inspector
             && self.nav_mode == NavMode::Tree
             && self.active_system.is_some()
             && self.search_query.trim().is_empty();
         if show_sys_pane {
             let remaining = avail_w - left_w;
             let right_reserve = if show_inspector { right_default } else { 0.0 };
-            let sys_max = remaining - right_reserve - 300.0;
+            let sys_max = remaining - right_reserve - 344.0;
             if sys_max >= 220.0 {
                 let sys_default = 320.0_f32.min(sys_max);
                 let sys_frame = theme::panel_frame(&style);
@@ -1516,25 +1814,36 @@ impl App {
                         ui.add_space(6.0);
                         ui.label(RichText::new(err).color(theme::TEXT).monospace());
                         ui.add_space(10.0);
-                        ui.label(
-                            RichText::new(tr(
+                        let recovery = if cfg!(target_os = "android") {
+                            tr(
+                                self.lang,
+                                "Reinstall the app to restore its bundled anatomy data.",
+                                "Cài lại ứng dụng để khôi phục dữ liệu giải phẫu đi kèm.",
+                            )
+                        } else {
+                            tr(
                                 self.lang,
                                 "Pass --pack <dir> or set RUSTONANA_PACK to the pack folder.",
                                 "Truyền --pack <thư mục> hoặc đặt RUSTONANA_PACK tới thư mục gói.",
-                            ))
-                            .color(theme::TEXT_DIM),
-                        );
+                            )
+                        };
+                        ui.label(RichText::new(recovery).color(theme::TEXT_DIM));
                     } else {
                         ui.spinner();
                         ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(tr(
+                        let status = match self.load_stage {
+                            LoadStage::Preparing(pct) => tr(
                                 self.lang,
-                                "Loading anatomy pack…",
-                                "Đang tải gói giải phẫu…",
-                            ))
-                            .color(theme::TEXT_DIM),
-                        );
+                                "Preparing anatomy data… {pct}%",
+                                "Đang chuẩn bị dữ liệu giải phẫu… {pct}%",
+                            )
+                            .replace("{pct}", &pct.to_string()),
+                            LoadStage::Loading => {
+                                tr(self.lang, "Loading anatomy pack…", "Đang tải gói giải phẫu…")
+                                    .to_owned()
+                            }
+                        };
+                        ui.label(RichText::new(status).color(theme::TEXT_DIM));
                     }
                 });
             });
@@ -1656,5 +1965,149 @@ mod tests {
         reset_scene(&anatomy, &mut scene);
         assert!(scene.is_visible(0), "reset must restore the system");
         assert!(!scene.is_visible(1), "reference helpers stay hidden");
+    }
+
+    /// Two real systems (A with a fascia helper child, B hidden by the
+    /// student) plus a reference root. Structure ids:
+    /// 0 root A, 1 fascia (under A), 2 muscles (under A), 3/4 system B,
+    /// 5 reference.
+    fn two_system_anatomy() -> Anatomy {
+        Anatomy {
+            nodes: vec![
+                TreeNode {
+                    slug: "system-a".into(),
+                    name_en: "System A".into(),
+                    kind: NodeKind::System,
+                    children: vec![3, 4],
+                    structures: vec![0],
+                    ..Default::default()
+                },
+                TreeNode {
+                    slug: "system-b".into(),
+                    name_en: "System B".into(),
+                    kind: NodeKind::System,
+                    structures: vec![3, 4],
+                    ..Default::default()
+                },
+                TreeNode {
+                    slug: "reference".into(),
+                    name_en: "Reference lines, planes & movements".into(),
+                    kind: NodeKind::Reference,
+                    structures: vec![5],
+                    ..Default::default()
+                },
+                TreeNode {
+                    slug: "fascia".into(),
+                    name_en: "Fascia".into(),
+                    parent: Some(0),
+                    structures: vec![1],
+                    ..Default::default()
+                },
+                TreeNode {
+                    slug: "muscles".into(),
+                    name_en: "Muscles".into(),
+                    parent: Some(0),
+                    structures: vec![2],
+                    ..Default::default()
+                },
+            ],
+            roots: vec![0, 1, 2],
+            structures: (0..6)
+                .map(|id| Structure {
+                    id,
+                    slug: format!("s{id}"),
+                    node: match id {
+                        0 => 0,
+                        1 => 3,
+                        2 => 4,
+                        3 | 4 => 1,
+                        _ => 2,
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn per_question_reset_only_resets_visible_systems() {
+        let anatomy = two_system_anatomy();
+        let mut scene = SceneState::new(6);
+        reset_scene(&anatomy, &mut scene);
+        assert!(scene.is_visible(0));
+        assert!(!scene.is_visible(1), "fascia helper hidden by default");
+        assert!(scene.is_visible(2));
+        assert!(scene.is_visible(3) && scene.is_visible(4));
+        assert!(!scene.is_visible(5));
+
+        // Student cuts a structure in visible system A, then hides all of
+        // system B from the systems panel.
+        scene.set_node_visible(&anatomy, 1, false);
+        assert!(!scene.is_visible(3) && !scene.is_visible(4));
+        scene.knife_hide(2);
+        assert!(!scene.is_visible(2));
+        assert!(scene.can_undo());
+
+        reset_visible_systems(&anatomy, &mut scene);
+
+        assert!(scene.is_visible(0), "visible system A stays fully visible");
+        assert!(scene.is_visible(2), "knife cut in visible system is undone");
+        assert!(
+            !scene.is_visible(1),
+            "default-hidden fascia helper stays hidden inside the reset system"
+        );
+        assert!(
+            !scene.is_visible(3) && !scene.is_visible(4),
+            "hidden system B is left untouched"
+        );
+        assert!(!scene.is_visible(5), "reference helper stays hidden");
+        assert!(!scene.can_undo(), "history is cleared");
+        assert!(scene.selected.is_none());
+    }
+
+    #[test]
+    fn hidden_system_reset_after_isolate_keeps_hidden_state() {
+        let anatomy = two_system_anatomy();
+        let mut scene = SceneState::new(6);
+        reset_scene(&anatomy, &mut scene);
+        scene.set_node_visible(&anatomy, 1, false);
+        // Isolate a muscle in system A (user hid B before isolating).
+        scene.toggle_isolate(2);
+        assert!(scene.is_isolating().is_some());
+        reset_visible_systems(&anatomy, &mut scene);
+        assert!(scene.is_isolating().is_none());
+        assert!(scene.is_visible(0));
+        assert!(scene.is_visible(2));
+        assert!(!scene.is_visible(1), "fascia stays hidden");
+        assert!(
+            !scene.is_visible(3) && !scene.is_visible(4),
+            "system B was hidden before isolate and stays hidden"
+        );
+    }
+
+    #[test]
+    fn prompt_target_auto_turns_on_only_a_hidden_system() {
+        let anatomy = two_system_anatomy();
+        let mut scene = SceneState::new(6);
+        reset_scene(&anatomy, &mut scene);
+        scene.set_node_visible(&anatomy, 1, false);
+        assert_eq!(tree::root_of_structure(&anatomy, 3), Some(1));
+
+        // Target in hidden system B: whole system turns on so it is visible.
+        show_structure_system_if_hidden(&anatomy, &mut scene, 3);
+        assert!(scene.is_visible(3) && scene.is_visible(4));
+
+        // Target in a partially visible system does not reset other cuts.
+        scene.knife_hide(2);
+        show_structure_system_if_hidden(&anatomy, &mut scene, 0);
+        assert!(!scene.is_visible(2), "partially visible system is not reset");
+        assert!(scene.is_visible(0));
+
+        // Safety net: a hidden target inside an otherwise visible system is
+        // shown so the Writing / Multiple-choice prompt can highlight it.
+        show_structure_system_if_hidden(&anatomy, &mut scene, 2);
+        assert!(scene.is_visible(2), "hidden target itself is shown");
+        assert!(!scene.is_visible(1), "fascia helper stays hidden");
     }
 }

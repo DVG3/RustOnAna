@@ -141,6 +141,32 @@ impl SceneState {
         self.touch();
     }
 
+    /// Restore a subset of structures to their default state (visible, not
+    /// faded) without touching any other structure. Used by the per-system
+    /// exam reset so hidden systems keep their knife cuts / fades untouched.
+    pub fn reset_structures(&mut self, ids: &[u32]) {
+        let mut changed = false;
+        for &id in ids {
+            if let Some(s) = self.states.get_mut(id as usize) {
+                if !s.visible || s.faded {
+                    *s = StructureState::default();
+                    changed = true;
+                }
+            }
+        }
+        self.hovered = None;
+        if let Some(sel) = self.selected {
+            if !self.is_visible(sel) {
+                self.selected = None;
+                changed = true;
+            }
+        }
+        self.clear_history();
+        if changed {
+            self.touch();
+        }
+    }
+
     pub fn ensure_len(&mut self, n: usize) {
         if self.states.len() != n {
             self.states.resize(n, StructureState::default());

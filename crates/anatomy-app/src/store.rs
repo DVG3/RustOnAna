@@ -52,6 +52,19 @@ pub enum PoolMode {
     Specification,
 }
 
+/// What the student must do for each structure question.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExamKind {
+    /// Find and click the structure in the 3D viewport.
+    #[default]
+    Locate,
+    /// Type the structure's name (English or Vietnamese).
+    Writing,
+    /// Pick the correct name out of five choices.
+    MultipleChoice,
+}
+
 fn default_penalty() -> f32 {
     0.05
 }
@@ -92,6 +105,13 @@ pub struct ExamConfig {
     pub total_seconds: u32,
     #[serde(default = "default_per_question_seconds")]
     pub per_question_seconds: u32,
+    /// Exam type: Locate, Writing or Multiple choice.
+    #[serde(default)]
+    pub kind: ExamKind,
+    /// Writing only: when true, only an exact answer counts; warnings (typos,
+    /// missing side/type, missing diacritics, spacing, word order) are wrong.
+    #[serde(default)]
+    pub strict_writing: bool,
 }
 
 impl Default for ExamConfig {
@@ -108,6 +128,8 @@ impl Default for ExamConfig {
             timer_mode: TimerMode::None,
             total_seconds: default_total_seconds(),
             per_question_seconds: default_per_question_seconds(),
+            kind: ExamKind::Locate,
+            strict_writing: false,
         }
     }
 }
@@ -151,6 +173,9 @@ pub struct Settings {
     /// Per-system active detail level (0 = hidden..=5) keyed by stable system key (`sys:<number>`).
     #[serde(default)]
     pub system_levels: std::collections::BTreeMap<String, u8>,
+    /// Folder depth shown inside the left system sub-panel (1 = flat..=5 = deep).
+    #[serde(default = "default_sys_tree_depth")]
+    pub sys_tree_depth: u8,
 }
 
 fn default_lang() -> String {
@@ -171,6 +196,9 @@ fn default_render_scale() -> f32 {
 fn default_nav_mode() -> String {
     "tree".into()
 }
+fn default_sys_tree_depth() -> u8 {
+    3
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -186,6 +214,7 @@ impl Default for Settings {
             touchpad: false,
             nav_mode: default_nav_mode(),
             system_levels: std::collections::BTreeMap::new(),
+            sys_tree_depth: default_sys_tree_depth(),
         }
     }
 }
@@ -203,6 +232,9 @@ pub struct Store {
 }
 
 pub fn default_store_path() -> PathBuf {
+    if let Some(dir) = crate::platform::data_dir() {
+        return dir.join("store.json");
+    }
     if let Ok(dir) = std::env::var("APPDATA") {
         return PathBuf::from(dir).join("RustOnAna").join("store.json");
     }
@@ -235,5 +267,35 @@ impl Store {
             }
             Err(e) => log::warn!("failed to serialize store: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_exam_config_defaults_to_locate() {
+        let mut v = serde_json::to_value(ExamConfig::default()).unwrap();
+        let obj = v.as_object_mut().unwrap();
+        obj.remove("kind");
+        obj.remove("strict_writing");
+        let cfg: ExamConfig = serde_json::from_value(v).unwrap();
+        assert_eq!(cfg.kind, ExamKind::Locate);
+        assert!(!cfg.strict_writing);
+    }
+
+    #[test]
+    fn writing_config_roundtrips() {
+        let cfg = ExamConfig {
+            kind: ExamKind::Writing,
+            strict_writing: true,
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&cfg).unwrap();
+        let back: ExamConfig = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.kind, ExamKind::Writing);
+        assert!(back.strict_writing);
+        assert_eq!(back, cfg);
     }
 }

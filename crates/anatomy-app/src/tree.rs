@@ -203,9 +203,107 @@ pub fn root_structure_ids(anatomy: &Anatomy, root: u32) -> Vec<u32> {
     ids
 }
 
-/// Top-level root ancestor of `node` (first step of its root-to-node path).
-pub fn root_of_node(anatomy: &Anatomy, node: u32) -> Option<u32> {
-    anatomy.node_path(node).into_iter().next()
+/// Top-level root (system) that owns a structure, if its primary tree node is
+/// attached to a root in `anatomy.roots`.
+pub fn root_of_structure(anatomy: &Anatomy, id: u32) -> Option<u32> {
+    let s = anatomy.structures.get(id as usize)?;
+    let root = *anatomy.node_path(s.node).first()?;
+    anatomy.roots.contains(&root).then_some(root)
+}
+
+/// Flatten the contents of a single root node (excluding the root row itself),
+/// starting at depth `0`. `depth_setting` is `1..=5`:
+/// * `1`: flatten every structure in the root (no folders).
+/// * `2..=5`: show `depth_setting - 1` folder levels, then flatten structures.
+pub fn flatten_subtree(
+    anatomy: &Anatomy,
+    root: u32,
+    expanded: &HashSet<u32>,
+    depth_setting: u8,
+) -> Vec<TreeRow> {
+    let mut out = Vec::new();
+    let Some(tn) = anatomy.nodes.get(root as usize) else {
+        return out;
+    };
+    let d = depth_setting.clamp(1, 5);
+    if d == 1 {
+        let mut ids = Vec::new();
+        anatomy.structures_in_node(root, &mut ids);
+        for id in ids {
+            out.push(TreeRow::Structure {
+                id,
+                depth: 0,
+                flat: true,
+            });
+        }
+        return out;
+    }
+    let mut counts = vec![0usize; anatomy.nodes.len()];
+    fn count(anatomy: &Anatomy, node: u32, c: &mut [usize], depth: u32) -> usize {
+        if depth > 64 {
+            return 0;
+        }
+        let Some(tn) = anatomy.nodes.get(node as usize) else {
+            return 0;
+        };
+        let mut n = tn.structures.len();
+        for &ch in &tn.children {
+            n += count(anatomy, ch, c, depth + 1);
+        }
+        if let Some(slot) = c.get_mut(node as usize) {
+            *slot = n;
+        }
+        n
+    }
+    count(anatomy, root, &mut counts, 0);
+    let (depth_limit, child_parent_flat) = if d == 2 {
+        (0usize, true)
+    } else {
+        ((d - 2) as usize, false)
+    };
+    for &ch in &tn.children {
+        walk(
+            anatomy,
+            ch,
+            0,
+            expanded,
+            depth_limit,
+            child_parent_flat,
+            &counts,
+            &mut out,
+        );
+    }
+    for &sid in &tn.structures {
+        out.push(TreeRow::Structure {
+            id: sid,
+            depth: 0,
+            flat: false,
+        });
+    }
+    out
+}
+
+/// Expand every ancestor folder between a structure and its root so the
+/// structure row becomes visible in the collapsible sub-panel.
+pub fn expand_ancestors(anatomy: &Anatomy, struct_id: u32, expanded: &mut HashSet<u32>) {
+    let Some(s) = anatomy.structures.get(struct_id as usize) else {
+        return;
+    };
+    let mut cur = Some(s.node);
+    let mut guard = 0;
+    while let Some(ni) = cur {
+        guard += 1;
+        if guard > 64 {
+            break;
+        }
+        let Some(tn) = anatomy.nodes.get(ni as usize) else {
+            break;
+        };
+        if tn.parent.is_some() {
+            expanded.insert(ni);
+        }
+        cur = tn.parent;
+    }
 }
 
 pub fn expand_all(anatomy: &Anatomy) -> HashSet<u32> {
@@ -383,16 +481,6 @@ mod tests {
         // Non-root nodes and unknown ids yield nothing.
         assert!(root_structure_ids(&a, 2).is_empty());
         assert!(root_structure_ids(&a, 99).is_empty());
-    }
-
-    #[test]
-    fn root_of_node_returns_top_level_ancestor() {
-        let a = anatomy();
-        assert_eq!(root_of_node(&a, 0), Some(0));
-        assert_eq!(root_of_node(&a, 2), Some(0));
-        assert_eq!(root_of_node(&a, 3), Some(0));
-        assert_eq!(root_of_node(&a, 1), Some(1));
-        assert_eq!(root_of_node(&a, 99), None);
     }
 
     #[test]

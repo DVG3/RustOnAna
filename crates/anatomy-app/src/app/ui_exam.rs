@@ -4,7 +4,7 @@
 use super::{App, ExamPrompt};
 use crate::exam;
 use crate::icons::Icon;
-use crate::store::{ExamPreset, Landmark, PoolMode, TimerMode};
+use crate::store::{ExamKind, ExamPreset, Landmark, PoolMode, TimerMode};
 use crate::theme::{self, tr};
 use crate::tree::{self, TreeRow, Tri};
 use anatomy_core::{Anatomy, Lang};
@@ -263,6 +263,79 @@ impl App {
                 .max_height(body_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    // ---- exam type -------------------------------------
+                    theme::section_label(ui, tr(lang, "Exam type", "Loại câu hỏi"));
+                    ui.add_space(4.0);
+                    theme::segmented_frame().show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for (kind, label) in [
+                                (ExamKind::Locate, tr(lang, "Locate", "Tìm cấu trúc")),
+                                (ExamKind::Writing, tr(lang, "Writing", "Viết tên")),
+                                (
+                                    ExamKind::MultipleChoice,
+                                    tr(lang, "Multiple choices", "Trắc nghiệm"),
+                                ),
+                            ] {
+                                let on = cfg.kind == kind;
+                                if theme::segment_button(ui, label, on, true).clicked() && !on {
+                                    cfg.kind = kind;
+                                }
+                            }
+                        });
+                    });
+                    match cfg.kind {
+                        ExamKind::Locate => {
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "A name is shown; click the matching structure in the 3D viewport.",
+                                    "Tên cấu trúc được hiển thị; nhấp cấu trúc tương ứng trong khung 3D.",
+                                ))
+                                .size(theme::FONT_MICRO)
+                                .color(theme::TEXT_DIM),
+                            );
+                        }
+                        ExamKind::Writing => {
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "The target structure glows in the 3D viewport. Use Knife to expose it, then type its name in English or Vietnamese.",
+                                    "Cấu trúc cần tìm phát sáng trong khung 3D. Dùng Dao mổ để lộ nó, rồi nhập tên bằng tiếng Anh hoặc tiếng Việt.",
+                                ))
+                                .size(theme::FONT_MICRO)
+                                .color(theme::TEXT_DIM),
+                            );
+                            ui.add_space(4.0);
+                            ui.checkbox(
+                                &mut cfg.strict_writing,
+                                RichText::new(tr(
+                                    lang,
+                                    "Strict grading (only exact answers count)",
+                                    "Chấm nghiêm ngặt (chỉ đáp án chính xác mới tính đúng)",
+                                ))
+                                .size(theme::FONT_META),
+                            )
+                            .on_hover_text(tr(
+                                lang,
+                                "Off: minor typos, missing side/type, spacing, word order and unguarded missing diacritics are accepted with a yellow warning. On: only exact answers count. Hard mistakes (wrong side, wrong type, opposite modifier, wrong number, confused structure, guarded diacritics) are always wrong.",
+                                "Tắt: lỗi chính tả nhỏ, thiếu bên/loại, dấu cách, thứ tự từ và thiếu dấu tiếng Việt không bị chặn sẽ được chấp nhận kèm cảnh báo vàng. Bật: chỉ đáp án chính xác mới tính đúng. Lỗi nghiêm trọng (sai bên, sai loại, sai từ đối lập, sai số hiệu, nhầm cấu trúc, thiếu dấu bị chặn) luôn tính sai.",
+                            ));
+                        }
+                        ExamKind::MultipleChoice => {
+                            ui.label(
+                                RichText::new(tr(
+                                    lang,
+                                    "The target structure glows in the 3D viewport. Use Knife to expose it, then pick the correct name out of five choices.",
+                                    "Cấu trúc cần tìm phát sáng trong khung 3D. Dùng Dao mổ để lộ nó, rồi chọn tên đúng trong năm lựa chọn.",
+                                ))
+                                .size(theme::FONT_MICRO)
+                                .color(theme::TEXT_DIM),
+                            );
+                        }
+                    }
+                    ui.add_space(10.0);
+
                     // ---- question source -------------------------------
                     theme::section_label(ui, tr(lang, "Question pool", "Nguồn câu hỏi"));
                     ui.add_space(4.0);
@@ -603,6 +676,18 @@ impl App {
                                                         toggle_struct =
                                                             Some((s.slug.clone(), !on));
                                                     }
+                                                    let side_badge = match s.side {
+                                                        anatomy_core::Side::Left => Some("L"),
+                                                        anatomy_core::Side::Right => Some("R"),
+                                                        anatomy_core::Side::None => None,
+                                                    };
+                                                    if let Some(badge) = side_badge {
+                                                        ui.label(
+                                                            RichText::new(badge)
+                                                                .size(theme::FONT_META - 1.0)
+                                                                .color(theme::TEXT_DIM),
+                                                        );
+                                                    }
                                                     if variant {
                                                         theme::tag(
                                                             ui,
@@ -655,78 +740,82 @@ impl App {
                             "Variants are inconstant / parenthetical structures flagged in the model.",
                             "Biến thể là các cấu trúc không hằng định / trong ngoặc được đánh dấu trong mô hình.",
                         ));
-                        let n_landmarks = landmarks
-                            .iter()
-                            .filter(|l| l.kind == crate::store::LandmarkKind::Structure)
-                            .count();
-                        ui.checkbox(
-                            &mut cfg.include_landmarks,
-                            RichText::new(format!(
-                                "{} ({})",
-                                tr(lang, "Include exam spots", "Bao gồm điểm thi"),
-                                n_landmarks
-                            ))
-                            .size(theme::FONT_META),
-                        )
-                        .on_hover_text(tr(
-                            lang,
-                            "Exam spots created from landmarks become click-the-spot questions.",
-                            "Điểm mốc loại “Điểm thi” sẽ thành câu hỏi nhấp đúng vị trí.",
-                        ));
+                        if cfg.kind == ExamKind::Locate {
+                            let n_landmarks = landmarks
+                                .iter()
+                                .filter(|l| l.kind == crate::store::LandmarkKind::Structure)
+                                .count();
+                            ui.checkbox(
+                                &mut cfg.include_landmarks,
+                                RichText::new(format!(
+                                    "{} ({})",
+                                    tr(lang, "Include exam spots", "Bao gồm điểm thi"),
+                                    n_landmarks
+                                ))
+                                .size(theme::FONT_META),
+                            )
+                            .on_hover_text(tr(
+                                lang,
+                                "Exam spots created from landmarks become click-the-spot questions.",
+                                "Điểm mốc loại “Điểm thi” sẽ thành câu hỏi nhấp đúng vị trí.",
+                            ));
+                        }
                     });
 
                     // penalty ratio: shown as percent of body height plus cm
-                    ui.add_space(8.0);
-                    let mut inv = if cfg.penalty_ratio > 1e-4 {
-                        (1.0 / cfg.penalty_ratio).round() as i32
-                    } else {
-                        100
-                    };
-                    inv = inv.clamp(5, 100);
-                    ui.label(
-                        RichText::new(tr(lang, "Landmark tolerance", "Dung sai điểm mốc"))
-                            .size(theme::FONT_BODY)
+                    if cfg.kind == ExamKind::Locate {
+                        ui.add_space(8.0);
+                        let mut inv = if cfg.penalty_ratio > 1e-4 {
+                            (1.0 / cfg.penalty_ratio).round() as i32
+                        } else {
+                            100
+                        };
+                        inv = inv.clamp(5, 100);
+                        ui.label(
+                            RichText::new(tr(lang, "Landmark tolerance", "Dung sai điểm mốc"))
+                                .size(theme::FONT_BODY)
+                                .strong()
+                                .family(theme::semibold_family())
+                                .color(theme::TEXT),
+                        );
+                        ui.add_space(2.0);
+                        ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(160.0);
+                        if ui
+                            .add(egui::Slider::new(&mut inv, 5..=100).show_value(false))
+                            .on_hover_text(tr(
+                                lang,
+                                "Correct if the placed dot is closer than body height / N to the landmark.",
+                                "Đúng nếu điểm đặt cách điểm mốc ít hơn chiều cao cơ thể / N.",
+                            ))
+                            .changed()
+                        {
+                            cfg.penalty_ratio = 1.0 / inv as f32;
+                        }
+                        let ratio = 1.0 / inv as f32;
+                        let cm = anatomy.body_height_m * ratio * 100.0;
+                        ui.label(
+                            RichText::new(format!(
+                                "{} {:.1}% {} (≈ {:.0} cm)",
+                                tr(lang, "Within", "Trong"),
+                                ratio * 100.0,
+                                tr(lang, "of body height", "chiều cao cơ thể"),
+                                cm
+                            ))
+                            .size(theme::FONT_META)
                             .strong()
                             .family(theme::semibold_family())
-                            .color(theme::TEXT),
-                    );
-                    ui.add_space(2.0);
-                    ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(160.0);
-                    if ui
-                        .add(egui::Slider::new(&mut inv, 5..=100).show_value(false))
-                        .on_hover_text(tr(
-                            lang,
-                            "Correct if the placed dot is closer than body height / N to the landmark.",
-                            "Đúng nếu điểm đặt cách điểm mốc ít hơn chiều cao cơ thể / N.",
-                        ))
-                        .changed()
-                    {
-                        cfg.penalty_ratio = 1.0 / inv as f32;
+                            .color(theme::ACCENT_SOFT),
+                        );
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "A placed dot counts as correct inside this radius.",
+                                "Điểm đặt trong bán kính này được tính là đúng.",
+                            ))
+                            .size(theme::FONT_MICRO)
+                            .color(theme::TEXT_DIM),
+                        );
                     }
-                    let ratio = 1.0 / inv as f32;
-                    let cm = anatomy.body_height_m * ratio * 100.0;
-                    ui.label(
-                        RichText::new(format!(
-                            "{} {:.1}% {} (≈ {:.0} cm)",
-                            tr(lang, "Within", "Trong"),
-                            ratio * 100.0,
-                            tr(lang, "of body height", "chiều cao cơ thể"),
-                            cm
-                        ))
-                        .size(theme::FONT_META)
-                        .strong()
-                        .family(theme::semibold_family())
-                        .color(theme::ACCENT_SOFT),
-                    );
-                    ui.label(
-                        RichText::new(tr(
-                            lang,
-                            "A placed dot counts as correct inside this radius.",
-                            "Điểm đặt trong bán kính này được tính là đúng.",
-                        ))
-                        .size(theme::FONT_MICRO)
-                        .color(theme::TEXT_DIM),
-                    );
 
                     // ---- timer ---------------------------------------------
                     ui.add_space(8.0);
@@ -797,14 +886,22 @@ impl App {
             let pool = exam::collect_pool(anatomy, &snap, landmarks);
             let n_struct = pool.structures.len();
             let n_land = pool.landmark_ids.len();
+            let spots_allowed = snap.kind == ExamKind::Locate;
             ui.horizontal(|ui| {
                 let total = n_struct + n_land;
-                ui.label(
-                    RichText::new(format!(
-                        "{}: {total}   ({} {n_struct} · {} {n_land})",
-                        tr(lang, "Questions", "Số câu hỏi"),
+                let counts = if spots_allowed {
+                    format!(
+                        "{} {n_struct} · {} {n_land}",
                         tr(lang, "structures", "cấu trúc"),
                         tr(lang, "exam spots", "điểm thi"),
+                    )
+                } else {
+                    format!("{} {n_struct}", tr(lang, "structures", "cấu trúc"))
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "{}: {total}   ({counts})",
+                        tr(lang, "Questions", "Số câu hỏi"),
                     ))
                     .size(theme::FONT_BODY)
                     .strong()

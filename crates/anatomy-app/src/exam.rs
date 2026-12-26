@@ -1,13 +1,16 @@
 //! Exam logic: question pools, sessions, timers, scoring.
 
-use crate::store::{ExamConfig, Landmark, LandmarkKind, PoolMode, TimerMode};
-use anatomy_core::Anatomy;
+use crate::store::{ExamConfig, ExamKind, Landmark, LandmarkKind, PoolMode, TimerMode};
+use anatomy_core::{Anatomy, Lang};
+use anatomy_grader::{GradeCfg, GradeResult, GradeVerdict, Grader, Reason};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub enum Question {
-    /// Find and select the structure with this id.
-    Structure { target: u32 },
+    /// A structure question. `options` holds the five choice ids for a
+    /// multiple-choice question (one of them is `target`) and is empty for
+    /// Locate and Writing questions.
+    Structure { target: u32, options: Vec<u32> },
     /// Click the surface within `penalty_ratio * body_height` of `anchor`.
     Landmark {
         name: String,
@@ -19,12 +22,32 @@ impl Question {
     pub fn is_landmark(&self) -> bool {
         matches!(self, Question::Landmark { .. })
     }
+    pub fn structure_target(&self) -> Option<u32> {
+        match self {
+            Question::Structure { target, .. } => Some(*target),
+            Question::Landmark { .. } => None,
+        }
+    }
+}
+
+/// User input for the current question, interpreted according to the question
+/// and the configured exam kind.
+#[derive(Debug, Clone, Copy)]
+pub enum AnswerInput<'a> {
+    /// Locate: structure picked in the viewport.
+    Picked(Option<u32>),
+    /// Landmark: surface point placed in the viewport.
+    Point(Option<[f32; 3]>),
+    /// Multiple choice: selected option id.
+    Choice(Option<u32>),
+    /// Writing: typed name (English or Vietnamese).
+    Text(&'a str),
 }
 
 #[derive(Debug, Clone)]
 pub struct QResult {
     pub question: Question,
-    /// Structure chosen by the user (structure questions).
+    /// Structure chosen by the user (Locate / Multiple choice).
     pub chosen: Option<u32>,
     /// Surface point placed by the user (landmark questions).
     pub point: Option<[f32; 3]>,
@@ -32,6 +55,10 @@ pub struct QResult {
     pub timed_out: bool,
     /// `distance / body_height` for landmark questions.
     pub ratio: Option<f32>,
+    /// Writing: the text the user typed.
+    pub typed: Option<String>,
+    /// Writing: deterministic grader output.
+    pub grade: Option<GradeResult>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,6 +312,22 @@ pub fn collect_pool(anatomy: &Anatomy, config: &ExamConfig, landmarks: &[Landmar
                     .iter()
                     .any(|(s, _)| sys_set.contains(s));
             let any_region_filter = has_entries;
+            let mut sys_has_regions: HashMap<u16, bool> = HashMap::new();
+            let mut sys_all_checked: HashMap<u16, bool> = HashMap::new();
+            for &sy in &config.systems {
+                let avail = system_regions(anatomy, &[sy]);
+                let has_reg = !avail.is_empty();
+                sys_has_regions.insert(sy, has_reg);
+                if has_reg {
+                    let all_on = avail.iter().all(|r| {
+                        shared.contains(r)
+                            || by_sys.get(&sy).map_or(false, |set| set.contains(r))
+                    });
+                    sys_all_checked.insert(sy, all_on);
+                } else {
+                    sys_all_checked.insert(sy, true);
+                }
+            }
             for s in &anatomy.structures {
                 if !config.include_variants && s.variant {
                     continue;
@@ -298,17 +341,26 @@ pub fn collect_pool(anatomy: &Anatomy, config: &ExamConfig, landmarks: &[Landmar
                 if matching.is_empty() {
                     continue;
                 }
-                if any_region_filter {
+                let passes_region = if !any_region_filter {
+                    true
+                } else if s.regions.is_empty() {
+                    // Untagged structures pass when their system has no regions at all
+                    // or when the user kept all of that system's available regions checked.
+                    matching.iter().any(|sy| {
+                        !sys_has_regions.get(sy).copied().unwrap_or(false)
+                            || sys_all_checked.get(sy).copied().unwrap_or(false)
+                    })
+                } else {
                     let in_shared = s.regions.iter().any(|r| shared.contains(r));
-                    let in_own = !in_shared
-                        && matching.iter().any(|sy| {
+                    in_shared
+                        || matching.iter().any(|sy| {
                             by_sys
                                 .get(sy)
                                 .map_or(false, |set| s.regions.iter().any(|r| set.contains(r)))
-                        });
-                    if !in_shared && !in_own {
-                        continue;
-                    }
+                        })
+                };
+                if !passes_region {
+                    continue;
                 }
                 structures.push(s.id);
             }
@@ -326,7 +378,9 @@ pub fn collect_pool(anatomy: &Anatomy, config: &ExamConfig, landmarks: &[Landmar
         }
     }
     let mut landmark_ids: Vec<u32> = Vec::new();
-    if config.include_landmarks {
+    // Writing and Multiple choice only ask about structures; exam spots are
+    // dropped even if an older preset still has `include_landmarks` set.
+    if config.kind == ExamKind::Locate && config.include_landmarks {
         let lookup = resolve_landmarks(landmarks, anatomy);
         let in_pool: HashSet<u32> = structures.iter().copied().collect();
         for l in landmarks {
@@ -346,39 +400,210 @@ pub fn collect_pool(anatomy: &Anatomy, config: &ExamConfig, landmarks: &[Landmar
     }
 }
 
-/// Build questions for a pool, shuffled with a small deterministic PRNG seeded
-/// from the wall clock.
-pub fn build_questions(_anatomy: &Anatomy, pool: &Pool, landmarks: &[Landmark]) -> Vec<Question> {
-    let mut qs: Vec<Question> = Vec::with_capacity(pool.total());
-    for &id in &pool.structures {
-        qs.push(Question::Structure { target: id });
-    }
-    for &lid in &pool.landmark_ids {
-        if let Some(l) = landmarks.iter().find(|l| l.id == lid) {
-            qs.push(Question::Landmark {
-                name: l.name.clone(),
-                anchor: l.pos,
-            });
-        }
-    }
-    shuffle(&mut qs);
-    qs
+/// Small xorshift PRNG for shuffling questions / choices.
+struct Rng {
+    state: u64,
 }
 
-pub fn shuffle<T>(items: &mut [T]) {
-    let mut seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x9e37_79b9_7f4a_7c15);
-    seed ^= seed << 13;
-    seed ^= seed >> 7;
-    seed ^= seed << 17;
-    for i in (1..items.len()).rev() {
+impl Rng {
+    fn new() -> Self {
+        let mut seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9e37_79b9_7f4a_7c15)
+            | 1;
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
-        let j = (seed as usize) % (i + 1);
-        items.swap(i, j);
+        Self { state: seed }
+    }
+    fn next(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.state = x;
+        x
+    }
+    fn shuffle<T>(&mut self, items: &mut [T]) {
+        for i in (1..items.len()).rev() {
+            let j = (self.next() as usize) % (i + 1);
+            items.swap(i, j);
+        }
+    }
+}
+
+/// Pick four plausible distractors for a multiple-choice question.
+///
+/// Preference order: same inferred structure type, then same system, then any
+/// other structure. Candidates whose accepted names overlap the target (for
+/// example the opposite-side copy or a duplicate pack entry) are excluded so
+/// every question has exactly one correct answer.
+fn mc_options(anatomy: &Anatomy, target: u32, grader: Option<&Grader>, rng: &mut Rng) -> Vec<u32> {
+    const CHOICES: usize = 5;
+    let Some(ts) = anatomy.structures.get(target as usize) else {
+        return vec![target];
+    };
+    let target_id = ts.slug.as_str();
+    let target_type = grader
+        .and_then(|g| g.entry(target_id))
+        .map(|e| e.structure_type.clone())
+        .unwrap_or_default();
+    let target_sys: HashSet<u16> = ts.systems.iter().copied().collect();
+    let target_name = ts.name_en.to_lowercase();
+
+    let mut tiers: [Vec<u32>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    for s in &anatomy.structures {
+        if s.id == target {
+            continue;
+        }
+        if s.name_en.to_lowercase() == target_name {
+            continue;
+        }
+        if let Some(g) = grader {
+            if g.conflicts_with(target_id, &s.slug) {
+                continue;
+            }
+        }
+        let stype = grader
+            .and_then(|g| g.entry(&s.slug))
+            .map(|e| e.structure_type.as_str())
+            .unwrap_or("");
+        if !s.variant && !target_type.is_empty() && stype == target_type {
+            tiers[0].push(s.id);
+        } else if !s.variant
+            && !target_sys.is_empty()
+            && s.systems.iter().any(|x| target_sys.contains(x))
+        {
+            tiers[1].push(s.id);
+        } else if !s.variant {
+            tiers[2].push(s.id);
+        } else {
+            tiers[3].push(s.id);
+        }
+    }
+    let mut picked: Vec<u32> = Vec::with_capacity(CHOICES - 1);
+    let same_answer = |anatomy: &Anatomy, a: u32, b: u32| -> bool {
+        let (Some(sa), Some(sb)) = (
+            anatomy.structures.get(a as usize),
+            anatomy.structures.get(b as usize),
+        ) else {
+            return false;
+        };
+        if sa.name_en.trim().to_lowercase() == sb.name_en.trim().to_lowercase() {
+            return true;
+        }
+        match (
+            sa.name_vi.as_deref().map(str::trim).filter(|v| !v.is_empty()),
+            sb.name_vi.as_deref().map(str::trim).filter(|v| !v.is_empty()),
+        ) {
+            (Some(va), Some(vb)) if va.to_lowercase() == vb.to_lowercase() => return true,
+            _ => {}
+        }
+        if let Some(g) = grader {
+            if g.conflicts_with(&sa.slug, &sb.slug) {
+                return true;
+            }
+        }
+        false
+    };
+    for tier in tiers.iter_mut() {
+        rng.shuffle(tier);
+        for &id in tier.iter() {
+            if picked.len() >= CHOICES - 1 {
+                break;
+            }
+            if same_answer(anatomy, target, id)
+                || picked.iter().any(|&p| same_answer(anatomy, p, id))
+            {
+                continue;
+            }
+            picked.push(id);
+        }
+        if picked.len() >= CHOICES - 1 {
+            break;
+        }
+    }
+    let mut options = Vec::with_capacity(CHOICES);
+    options.push(target);
+    options.extend(picked);
+    rng.shuffle(&mut options);
+    options
+}
+
+/// Build questions for a pool, shuffled with a small deterministic PRNG seeded
+/// from the wall clock. For Multiple choice each structure question gets five
+/// options generated with the grader (`None` falls back to pack heuristics).
+pub fn build_questions(
+    anatomy: &Anatomy,
+    pool: &Pool,
+    landmarks: &[Landmark],
+    kind: ExamKind,
+    grader: Option<&Grader>,
+) -> Vec<Question> {
+    let mut qs: Vec<Question> = Vec::with_capacity(pool.total());
+    let mut rng = Rng::new();
+    for &id in &pool.structures {
+        let options = if kind == ExamKind::MultipleChoice {
+            mc_options(anatomy, id, grader, &mut rng)
+        } else {
+            Vec::new()
+        };
+        qs.push(Question::Structure {
+            target: id,
+            options,
+        });
+    }
+    if kind == ExamKind::Locate {
+        for &lid in &pool.landmark_ids {
+            if let Some(l) = landmarks.iter().find(|l| l.id == lid) {
+                qs.push(Question::Landmark {
+                    name: l.name.clone(),
+                    anchor: l.pos,
+                });
+            }
+        }
+    }
+    rng.shuffle(&mut qs);
+    qs
+}
+
+fn loose_name(s: &str) -> String {
+    s.trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Minimal backup when no grader is available (unit tests / missing pack):
+/// exact case-insensitive English or Vietnamese name match.
+fn fallback_grade(anatomy: &Anatomy, target: u32, text: &str) -> GradeResult {
+    let answer = loose_name(text);
+    if answer.is_empty() {
+        return GradeResult {
+            verdict: GradeVerdict::Wrong,
+            reason: Reason::EmptyAnswer,
+            matched: None,
+            suggestions: Vec::new(),
+        };
+    }
+    let en = loose_name(&anatomy.structure_name(target, Lang::En));
+    let vi = loose_name(&anatomy.structure_name(target, Lang::Vi));
+    if answer == en || answer == vi {
+        GradeResult {
+            verdict: GradeVerdict::Exact,
+            reason: Reason::Exact,
+            matched: Some(String::new()),
+            suggestions: Vec::new(),
+        }
+    } else {
+        GradeResult {
+            verdict: GradeVerdict::Wrong,
+            reason: Reason::Incorrect,
+            matched: None,
+            suggestions: Vec::new(),
+        }
     }
 }
 
@@ -457,12 +682,16 @@ impl ExamSession {
     }
 
     /// Submit the current answer. Returns whether it was correct.
+    ///
+    /// `input` is interpreted according to the current question and
+    /// `self.config.kind`: Locate uses `Picked`, Multiple choice uses `Choice`,
+    /// Writing uses `Text` (graded with `grader`), Landmark uses `Point`.
     pub fn submit(
         &mut self,
         anatomy: &Anatomy,
-        selected: Option<u32>,
-        point: Option<[f32; 3]>,
+        input: AnswerInput<'_>,
         timed_out: bool,
+        grader: Option<&Grader>,
     ) -> bool {
         if self.phase != Phase::Answering {
             return false;
@@ -475,18 +704,76 @@ impl ExamSession {
         let mut used_point = None;
         let mut ratio = None;
         let mut correct = false;
+        let mut typed = None;
+        let mut grade = None;
         match &question {
-            Question::Structure { target } => {
-                if !timed_out {
-                    chosen = selected;
-                    correct = selected == Some(*target);
+            Question::Structure { target, .. } => {
+                if self.config.kind == ExamKind::Writing {
+                    let text = match input {
+                        AnswerInput::Text(t) => t,
+                        _ => "",
+                    };
+                    typed = Some(text.trim().to_owned());
+                    if timed_out {
+                        grade = Some(GradeResult {
+                            verdict: GradeVerdict::Wrong,
+                            reason: if text.trim().is_empty() {
+                                Reason::EmptyAnswer
+                            } else {
+                                Reason::Incorrect
+                            },
+                            matched: None,
+                            suggestions: Vec::new(),
+                        });
+                    } else {
+                        let slug = anatomy
+                            .structures
+                            .get(*target as usize)
+                            .map(|s| s.slug.as_str())
+                            .unwrap_or("");
+                        let result = match grader {
+                            Some(g) => {
+                                let cfg: GradeCfg =
+                                    crate::exam_grader::grade_cfg(self.config.strict_writing);
+                                g.grade(slug, text, &cfg)
+                            }
+                            None => fallback_grade(anatomy, *target, text),
+                        };
+                        correct = result.verdict != GradeVerdict::Wrong;
+                        grade = Some(result);
+                    }
+                } else if !timed_out {
+                    match self.config.kind {
+                        ExamKind::Locate => {
+                            chosen = match input {
+                                AnswerInput::Picked(id) => id,
+                                _ => None,
+                            };
+                            correct = chosen == Some(*target);
+                        }
+                        ExamKind::MultipleChoice => {
+                            chosen = match input {
+                                AnswerInput::Choice(id) => id,
+                                _ => None,
+                            };
+                            correct = chosen == Some(*target);
+                        }
+                        ExamKind::Writing => unreachable!(),
+                    }
                 }
             }
             Question::Landmark { anchor, .. } => {
                 if !timed_out {
-                    used_point = point.or(self.chosen_point);
+                    used_point = match input {
+                        AnswerInput::Point(p) => p,
+                        _ => None,
+                    }
+                    .or(self.chosen_point);
                     if let Some(p) = used_point {
-                        let d = ((p[0] - anchor[0]).powi(2) + (p[1] - anchor[1]).powi(2) + (p[2] - anchor[2]).powi(2)).sqrt();
+                        let d = ((p[0] - anchor[0]).powi(2)
+                            + (p[1] - anchor[1]).powi(2)
+                            + (p[2] - anchor[2]).powi(2))
+                        .sqrt();
                         let r = d / anatomy.body_height_m.max(0.01);
                         ratio = Some(r);
                         correct = r < self.config.penalty_ratio;
@@ -501,6 +788,8 @@ impl ExamSession {
             correct,
             timed_out,
             ratio,
+            typed,
+            grade,
         });
         self.phase = Phase::Feedback;
         correct
@@ -752,7 +1041,7 @@ mod tests {
         normalize_config(&a, &mut cfg);
         let pool = collect_pool(&a, &cfg, &landmarks);
         assert_eq!(pool.landmark_ids, vec![10]);
-        let qs = build_questions(&a, &pool, &landmarks);
+        let qs = build_questions(&a, &pool, &landmarks, ExamKind::Locate, None);
         assert_eq!(qs.len(), 4); // 3 structures + 1 landmark
         let lm = qs
             .iter()
@@ -772,16 +1061,22 @@ mod tests {
     fn structure_questions_score_and_review() {
         let a = anatomy();
         let qs = vec![
-            Question::Structure { target: 0 },
-            Question::Landmark {
-                name: "pin".into(),
-                anchor: [0.0, 0.0, 1.0],
+            Question::Structure {
+                target: 0,
+                options: Vec::new(),
             },
             Question::Landmark {
                 name: "pin".into(),
                 anchor: [0.0, 0.0, 1.0],
             },
-            Question::Structure { target: 2 },
+            Question::Landmark {
+                name: "pin".into(),
+                anchor: [0.0, 0.0, 1.0],
+            },
+            Question::Structure {
+                target: 2,
+                options: Vec::new(),
+            },
         ];
         let cfg = ExamConfig {
             penalty_ratio: 0.05,
@@ -792,31 +1087,41 @@ mod tests {
         assert_eq!(s.total_questions(), 4);
 
         // Wrong structure answer.
-        assert!(!s.submit(&a, Some(1), None, false));
+        assert!(!s.submit(&a, AnswerInput::Picked(Some(1)), false, None));
         assert_eq!(s.phase, Phase::Feedback);
         assert_eq!(s.results[0].chosen, Some(1));
         // Submit in feedback is ignored.
-        assert!(!s.submit(&a, Some(0), None, false));
+        assert!(!s.submit(&a, AnswerInput::Picked(Some(0)), false, None));
         assert_eq!(s.results.len(), 1);
         s.next();
         assert_eq!(s.phase, Phase::Answering);
         assert_eq!(s.index, 1);
 
         // Landmark within tolerance: 0.08 / 1.75 = 0.0457 < 0.05.
-        assert!(s.submit(&a, None, Some([0.0, 0.0, 1.08]), false));
+        assert!(s.submit(
+            &a,
+            AnswerInput::Point(Some([0.0, 0.0, 1.08])),
+            false,
+            None
+        ));
         assert_eq!(s.results[1].chosen, None);
         assert!(s.results[1].correct);
         assert!((s.results[1].ratio.unwrap() - 0.08 / 1.75).abs() < 1e-6);
         s.next();
 
         // Outside tolerance: 0.09 / 1.75 = 0.0514 > 0.05.
-        assert!(!s.submit(&a, None, Some([0.0, 0.0, 1.09]), false));
+        assert!(!s.submit(
+            &a,
+            AnswerInput::Point(Some([0.0, 0.0, 1.09])),
+            false,
+            None
+        ));
         assert!(!s.results[2].correct);
         assert_eq!(s.results[2].point, Some([0.0, 0.0, 1.09]));
         s.next();
 
         // Last question: structure submitted with nothing selected.
-        assert!(!s.submit(&a, None, None, false));
+        assert!(!s.submit(&a, AnswerInput::Picked(None), false, None));
         assert_eq!(s.results[3].chosen, None);
         s.next();
         assert_eq!(s.phase, Phase::Finished);
@@ -825,9 +1130,15 @@ mod tests {
 
         let wrong = s.wrong_questions();
         assert_eq!(wrong.len(), 3);
-        assert!(matches!(wrong[0], Question::Structure { target: 0 }));
+        assert!(matches!(
+            wrong[0],
+            Question::Structure { target: 0, .. }
+        ));
         assert!(matches!(wrong[1], Question::Landmark { .. }));
-        assert!(matches!(wrong[2], Question::Structure { target: 2 }));
+        assert!(matches!(
+            wrong[2],
+            Question::Structure { target: 2, .. }
+        ));
         // Further ticks after finishing do nothing.
         assert_eq!(s.tick_outcome(5.0), Tick::None);
     }
@@ -852,14 +1163,19 @@ mod tests {
         let mut s = ExamSession::new(cfg, qs);
         // Fallback to the dot placed in the viewport.
         s.chosen_point = Some([0.01, 0.0, 1.01]);
-        assert!(s.submit(&a, None, None, false));
+        assert!(s.submit(&a, AnswerInput::Point(None), false, None));
         assert!(s.results[0].correct);
         s.next();
         assert_eq!(s.chosen_point, None);
 
         // A timeout is always wrong, even with a perfect dot / selection.
         s.chosen_point = Some([0.0, 0.0, 1.0]);
-        assert!(!s.submit(&a, None, Some([0.0, 0.0, 1.0]), true));
+        assert!(!s.submit(
+            &a,
+            AnswerInput::Point(Some([0.0, 0.0, 1.0])),
+            true,
+            None
+        ));
         assert!(s.results[1].timed_out);
         assert!(!s.results[1].correct);
         assert_eq!(s.results[1].point, None);
@@ -874,14 +1190,20 @@ mod tests {
             ..Default::default()
         };
         let qs = vec![
-            Question::Structure { target: 0 },
-            Question::Structure { target: 1 },
+            Question::Structure {
+                target: 0,
+                options: Vec::new(),
+            },
+            Question::Structure {
+                target: 1,
+                options: Vec::new(),
+            },
         ];
         let mut s = ExamSession::new(cfg, qs);
         assert_eq!(s.total_remaining, Some(10.0));
         assert_eq!(s.q_remaining, 0.0);
         assert_eq!(s.tick_outcome(4.0), Tick::None);
-        assert!(s.submit(&a, Some(0), None, false));
+        assert!(s.submit(&a, AnswerInput::Picked(Some(0)), false, None));
         assert_eq!(s.phase, Phase::Feedback);
         assert_eq!(s.tick_outcome(3.0), Tick::None);
         assert_eq!(s.total_remaining, Some(3.0));
@@ -902,8 +1224,14 @@ mod tests {
             ..Default::default()
         };
         let qs = vec![
-            Question::Structure { target: 0 },
-            Question::Structure { target: 1 },
+            Question::Structure {
+                target: 0,
+                options: Vec::new(),
+            },
+            Question::Structure {
+                target: 1,
+                options: Vec::new(),
+            },
         ];
         let mut s = ExamSession::new(cfg, qs);
         assert_eq!(s.total_remaining, None);
@@ -912,17 +1240,190 @@ mod tests {
         assert_eq!(s.tick_outcome(3.0), Tick::QuestionTimeout);
         assert_eq!(s.q_remaining, 0.0);
         // Timed-out submit is wrong even with the right structure selected.
-        assert!(!s.submit(&a, Some(0), None, true));
+        assert!(!s.submit(&a, AnswerInput::Picked(Some(0)), true, None));
         s.next();
         assert_eq!(s.phase, Phase::Answering);
         assert_eq!(s.q_remaining, 5.0);
 
         assert_eq!(s.tick_outcome(1.0), Tick::None);
-        assert!(s.submit(&a, Some(1), None, false));
+        assert!(s.submit(&a, AnswerInput::Picked(Some(1)), false, None));
         // Feedback pauses the per-question countdown.
         assert_eq!(s.tick_outcome(100.0), Tick::None);
         assert_eq!(s.q_remaining, 4.0);
         s.next();
         assert_eq!(s.phase, Phase::Finished);
+    }
+
+    #[test]
+    fn writing_and_mc_drop_landmarks_and_mc_has_five_unique_options() {
+        let a = anatomy();
+        let grader = crate::exam_grader::build_grader(&a);
+        let landmarks = vec![landmark(
+            10,
+            "muscle_thorax",
+            LandmarkKind::Structure,
+            [0.0, 0.0, 1.2],
+        )];
+        let pool = Pool {
+            structures: vec![0, 1, 2, 3, 4, 5],
+            landmark_ids: vec![10],
+        };
+        for kind in [ExamKind::Writing, ExamKind::MultipleChoice] {
+            let cfg = ExamConfig {
+                kind,
+                include_landmarks: true,
+                ..Default::default()
+            };
+            let collected = collect_pool(&a, &cfg, &landmarks);
+            assert!(
+                collected.landmark_ids.is_empty(),
+                "landmarks are dropped for {kind:?}"
+            );
+        }
+        let qs = build_questions(
+            &a,
+            &pool,
+            &landmarks,
+            ExamKind::MultipleChoice,
+            Some(&grader),
+        );
+        assert_eq!(qs.len(), 6);
+        for q in &qs {
+            assert!(!q.is_landmark());
+            let Question::Structure { target, options } = q else {
+                panic!("structure question expected");
+            };
+            assert_eq!(options.len(), 5, "five answers for target {target}");
+            assert!(options.contains(target));
+            let mut uniq = options.clone();
+            uniq.sort_unstable();
+            uniq.dedup();
+            assert_eq!(uniq.len(), 5, "no duplicate choices");
+            let mut names: Vec<String> = options
+                .iter()
+                .map(|&id| a.structure_name(id, Lang::En))
+                .collect();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), 5, "every choice has a distinct name");
+        }
+
+        // Writing questions carry no options.
+        let wq = build_questions(&a, &pool, &landmarks, ExamKind::Writing, Some(&grader));
+        for q in &wq {
+            let Question::Structure { options, .. } = q else {
+                panic!("structure question expected");
+            };
+            assert!(options.is_empty());
+        }
+    }
+
+    #[test]
+    fn multiple_choice_submit_scores_selected_option() {
+        let a = anatomy();
+        let cfg = ExamConfig {
+            kind: ExamKind::MultipleChoice,
+            ..Default::default()
+        };
+        let qs = vec![
+            Question::Structure {
+                target: 0,
+                options: vec![0, 1, 2, 3, 4],
+            },
+            Question::Structure {
+                target: 1,
+                options: vec![1, 0, 2, 3, 4],
+            },
+        ];
+        let mut s = ExamSession::new(cfg, qs);
+        assert!(s.submit(&a, AnswerInput::Choice(Some(0)), false, None));
+        assert_eq!(s.results[0].chosen, Some(0));
+        assert!(s.results[0].grade.is_none());
+        s.next();
+        assert!(!s.submit(&a, AnswerInput::Choice(Some(2)), false, None));
+        assert_eq!(s.results[1].chosen, Some(2));
+        assert!(!s.results[1].correct);
+        s.next();
+        assert_eq!(s.phase, Phase::Finished);
+    }
+
+    fn writing_anatomy() -> Anatomy {
+        Anatomy {
+            body_height_m: 1.75,
+            systems: vec![sys("Cardio")],
+            structures: vec![Structure {
+                id: 0,
+                slug: "radial-artery-l".into(),
+                name_en: "Radial artery".into(),
+                name_vi: Some("Động mạch quay".into()),
+                side: Side::Left,
+                systems: vec![0],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn writing_grades_bilingual_with_practice_and_strict_toggle() {
+        let a = writing_anatomy();
+        let grader = crate::exam_grader::build_grader(&a);
+        let question = Question::Structure {
+            target: 0,
+            options: Vec::new(),
+        };
+        let qs = vec![question.clone(), question];
+        let mut cfg = ExamConfig {
+            kind: ExamKind::Writing,
+            strict_writing: false,
+            ..Default::default()
+        };
+        let mut s = ExamSession::new(cfg.clone(), qs.clone());
+        assert!(s.submit(
+            &a,
+            AnswerInput::Text("radial artery"),
+            false,
+            Some(&grader)
+        ));
+        let g = s.results[0].grade.as_ref().unwrap();
+        assert_eq!(g.verdict, GradeVerdict::AcceptedWithWarning);
+        assert_eq!(g.reason, Reason::MissingLaterality);
+        assert_eq!(s.results[0].typed.as_deref(), Some("radial artery"));
+
+        // Vietnamese exact name is accepted with diacritics regardless of UI language.
+        s.next();
+        assert!(s.submit(
+            &a,
+            AnswerInput::Text("Động mạch quay (trái)"),
+            false,
+            Some(&grader)
+        ));
+        let g = s.results[1].grade.as_ref().unwrap();
+        assert_eq!(g.verdict, GradeVerdict::Exact);
+        assert_eq!(g.reason, Reason::Exact);
+
+        // Strict mode turns missing side into wrong, exact English/Vietnamese still pass.
+        cfg.strict_writing = true;
+        let mut s = ExamSession::new(cfg, qs);
+        assert!(!s.submit(
+            &a,
+            AnswerInput::Text("radial artery"),
+            false,
+            Some(&grader)
+        ));
+        let g = s.results[0].grade.as_ref().unwrap();
+        assert_eq!(g.verdict, GradeVerdict::Wrong);
+        assert_eq!(g.reason, Reason::MissingLaterality);
+        s.next();
+        assert!(s.submit(
+            &a,
+            AnswerInput::Text("left radial artery"),
+            false,
+            Some(&grader)
+        ));
+        assert_eq!(
+            s.results[1].grade.as_ref().unwrap().verdict,
+            GradeVerdict::Exact
+        );
     }
 }

@@ -203,6 +203,27 @@ text/icon + ink outline; disabled → dim fill, `TEXT_FAINT` text, no shadow.
   selection, glow target on/off, size) rebuild the scene + mask; pulse-only frames rewrite globals
   and rerun only the post pass.
 
+### Android / touch adaptation
+
+- Android uses the same egui layout and theme tokens, with touch sizing switched on at compile
+  time: tool buttons 36 px tall (compact 36 px), segment/tag/ghost/toggle controls 34–36 px,
+  icon buttons at least 38 px, primary buttons 42 px, and the viewport action overlay 42 px
+  targets. Desktop dimensions stay 26–34 px as before.
+- Touch gestures in the viewport: one-finger drag orbits, two-finger drag pans, pinch zooms,
+  tap selects / submits / drops a pin, double-tap focuses. The two-finger gesture suppresses the
+  single-finger orbit and the wheel/zoom path so zoom is applied once. Mouse orbit/pan/zoom is
+  unchanged on desktop.
+- On Android viewports narrower than 760 logical px, the bottom-left tool hint strip is hidden
+  (the 5-button overlay needs the room); the Help panel documents the touch controls instead.
+- On Android portrait widths below 960 logical px, opening the Details panel hides the chooser
+  column so the 3D view remains usable; closing Details restores it. `sys_max` reserves 344 px
+  so the enlarged overlay and gizmo always fit.
+- `Icon` rendering and corner radii are shared. Help copy on Android describes touch gestures
+  rather than mouse/keyboard controls; desktop help keeps its keyboard shortcuts.
+- Android `NativeActivity` hosts the same app via a separate cdylib; fullscreen is provided by the
+  manifest theme. Back maps to Escape. The first launch copies the APK-bundled pack to private
+  storage with progress, then starts the unchanged loader.
+
 ---
 
 ## Copy and bilingual rules

@@ -1,12 +1,12 @@
 # RustOnAna
 
-> Trình xem và học giải phẫu 3D trên desktop, viết bằng Rust — ngoại tuyến, nhẹ, song ngữ Việt / Anh.
+> Trình xem và học giải phẫu 3D trên desktop và máy tính bảng Android, viết bằng Rust — ngoại tuyến, nhẹ, song ngữ Việt / Anh.
 >
-> Offline desktop 3D anatomy viewer & study app written in Rust — fast, custom-rendered, bilingual Vietnamese / English.
+> Offline 3D anatomy viewer & study app for desktop and Android tablets written in Rust — fast, custom-rendered, bilingual Vietnamese / English.
 
 ![RustOnAna screenshot](docs/screenshot.png)
 
-**Tải bản chạy sẵn cho Windows x64 / Download portable Windows x64 build:** [GitHub Releases — `v0.02`](https://github.com/DVG3/RustOnAna/releases/tag/v0.02). Giải nén, chạy `anatomy-app.exe` hoặc `Run RustOnAna.bat` — không cần cài Rust hay VC++ runtime.
+**Tải bản chạy sẵn / Download prebuilt builds:** [GitHub Releases — `v0.2.0`](https://github.com/DVG3/RustOnAna/releases/tag/v0.2.0). Windows x64 portable: giải nén và chạy `anatomy-app.exe` hoặc `Run RustOnAna.bat` (không cần Rust hay VC++ runtime). Android arm64: cài `RustOnAna-v0.2.0-android-arm64.apk` (Android 8.0+). / Windows x64 portable zip and Android arm64 APK, both offline.
 
 [Tiếng Việt](#tiếng-việt) · [English](#english) · [Dữ liệu & ghi công](#dữ-liệu--ghi-công--data--attribution) · [Giấy phép](#giấy-phép--license)
 

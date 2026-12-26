@@ -221,8 +221,9 @@ impl App {
                     ))
                     .desired_width(width),
             );
-            crate::android_ime::note_focus(ui.ctx(), &resp, &self.search_query);
-            if resp.changed() {
+            let ime_changed =
+                crate::android_ime::note_focus(ui.ctx(), &resp, &mut self.search_query);
+            if resp.changed() || ime_changed {
                 self.search_dirty = true;
             }
             if has_text

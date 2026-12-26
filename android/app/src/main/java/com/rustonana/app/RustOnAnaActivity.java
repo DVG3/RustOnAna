@@ -5,13 +5,13 @@ import android.content.Context;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.text.Editable;
-import android.text.Selection;
 import android.text.InputType;
+import android.text.Selection;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
-import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputConnectionWrapper;
@@ -20,14 +20,16 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 
 /**
- * NativeActivity host that also provides an InputConnection for editable egui
- * text fields.
+ * NativeActivity host that provides a real EditText + InputConnection for
+ * editable egui text fields.
  *
- * winit's Android backend only forwards hardware key events and shows the soft
- * keyboard on the decor view; it never implements InputConnection or emits IME
- * events. An off-screen 1x1 EditText owns the real Android editor state so
- * composing IMEs (Vietnamese Telex/VNI, etc.) work, while composing/committing
- * calls are mirrored into egui through the native bridge.
+ * winit's Android backend only forwards hardware key events and never implements
+ * InputConnection or emits IME events. An off-screen 1x1 EditText acts as the
+ * single source of truth for text editing, composing spans, selection, and
+ * backspace across all Android IMEs (Samsung Keyboard, Gboard, Laban Key,
+ * Telex/VNI, etc.). Every change is mirrored as a (text, selStart, selEnd)
+ * snapshot into egui through JNI, avoiding fragile per-event delta replay and
+ * restartInput workarounds.
  */
 public class RustOnAnaActivity extends NativeActivity {
     static {
@@ -50,9 +52,10 @@ public class RustOnAnaActivity extends NativeActivity {
 
     private BridgeEditText imeView;
     private InputMethodManager imm;
-    private boolean composing;
-    private String composingText = "";
-    private boolean restartAfterBackspace = false;
+    private boolean suppressWatcher = false;
+    private String lastSentText = "";
+    private int lastSentSelStart = 0;
+    private int lastSentSelEnd = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -66,7 +69,11 @@ public class RustOnAnaActivity extends NativeActivity {
         imeView.setCursorVisible(false);
         imeView.setAlpha(0.01f);
         imeView.setSingleLine(false);
-        imeView.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        imeView.setInputType(
+            InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        );
         imeView.setImeOptions(
             EditorInfo.IME_FLAG_NO_EXTRACT_UI
                 | EditorInfo.IME_FLAG_NO_FULLSCREEN
@@ -75,6 +82,21 @@ public class RustOnAnaActivity extends NativeActivity {
         imeView.setFocusable(true);
         imeView.setFocusableInTouchMode(true);
         imeView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        imeView.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (suppressWatcher || imeView == null) {
+                    return;
+                }
+                pushEditorState("textChanged");
+            }
+        });
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1);
         lp.gravity = Gravity.TOP | Gravity.START;
@@ -83,9 +105,9 @@ public class RustOnAnaActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
-        composing = false;
-        composingText = "";
-        restartAfterBackspace = false;
+        lastSentText = "";
+        lastSentSelStart = 0;
+        lastSentSelEnd = 0;
         super.onDestroy();
     }
 
@@ -107,214 +129,124 @@ public class RustOnAnaActivity extends NativeActivity {
         }
         imm.hideSoftInputFromWindow(imeView.getWindowToken(), 0);
         imeView.clearFocus();
-        composing = false;
-        composingText = "";
-        restartAfterBackspace = false;
         Log.i(TAG, "ime hide requested");
     }
 
-    /** Mirror focused egui field text/selection into the off-screen editor. */
+    /** Mirror an external egui change (focus switch, clear button, cursor click)
+     * into the off-screen editor. Never echoes back through TextWatcher. */
     public void syncImeText(String text, int selStart, int selEnd) {
-        if (imeView == null || composing) {
+        if (imeView == null) {
             return;
         }
         if (text == null) {
             text = "";
         }
-        if (!imeView.getText().toString().equals(text)) {
-            imeView.setText(text);
+        boolean textChanged = false;
+        suppressWatcher = true;
+        try {
+            if (!imeView.getText().toString().equals(text)) {
+                imeView.setText(text);
+                textChanged = true;
+            }
+            int len = imeView.getText().length();
+            int s = Math.max(0, Math.min(selStart, len));
+            int e = Math.max(0, Math.min(selEnd, len));
+            if (imeView.getSelectionStart() != s || imeView.getSelectionEnd() != e) {
+                imeView.setSelection(s, e);
+            }
+            lastSentText = text;
+            lastSentSelStart = s;
+            lastSentSelEnd = e;
+        } finally {
+            suppressWatcher = false;
         }
-        int len = imeView.getText().length();
-        int s = Math.max(0, Math.min(selStart, len));
-        int e = Math.max(0, Math.min(selEnd, len));
-        if (imeView.getSelectionStart() != s || imeView.getSelectionEnd() != e) {
-            imeView.setSelection(s, e);
-        }
-    }
-
-    public void clearImeText() {
-        composing = false;
-        composingText = "";
-        restartAfterBackspace = false;
-        if (imeView != null) {
-            imeView.setText("");
-            imeView.setSelection(0);
-        }
-    }
-
-    boolean isComposing() {
-        return composing;
-    }
-
-    /** After a backspace restart Gboard commits the unchanged preedit once
-     * before sending the next full-word composition; swallow that echo so it
-     * does not end egui's composition or duplicate the word. */
-    boolean swallowRestartCommit(CharSequence text) {
-        if (restartAfterBackspace && composing && text != null
-            && text.toString().equals(composingText)) {
-            Log.d(TAG, "Ime swallow restart commit len=" + text.length());
-            return true;
-        }
-        return false;
-    }
-
-    /** Swallow the restart echo of finishComposingText as well. */
-    boolean swallowRestartFinish() {
-        if (restartAfterBackspace && composing) {
-            Log.d(TAG, "Ime swallow restart finish len=" + composingText.length());
-            return true;
-        }
-        return false;
-    }
-
-    /**
-     * Re-read the shadow editor's composing span after a backspace was applied
-     * through the real InputConnection, then mirror the shorter preedit into
-     * egui. This keeps Android's selection/composing notifications intact so
-     * the IME does not resurrect the deleted character on the next key.
-     */
-    void afterComposingBackspace() {
-        if (imeView == null) {
-            return;
-        }
-        Editable editable = imeView.getText();
-        int selStart = Selection.getSelectionStart(editable);
-        int selEnd = Selection.getSelectionEnd(editable);
-        int start = Math.min(selStart, selEnd);
-        int end = Math.max(selStart, selEnd);
-        int beforeLen = editable.length();
-        if (start != end) {
-            editable.delete(start, end);
-        } else if (end > 0) {
-            int cp = Character.codePointBefore(editable, end);
-            int prev = end - Character.charCount(cp);
-            editable.delete(prev, end);
-        }
-        int cs = BaseInputConnection.getComposingSpanStart(editable);
-        int ce = BaseInputConnection.getComposingSpanEnd(editable);
-        String next = "";
-        if (cs >= 0 && ce > cs && ce <= editable.length()) {
-            next = editable.subSequence(cs, ce).toString();
-        }
-        int newSel = Selection.getSelectionStart(editable);
-        Log.d(TAG, "Ime backspace composing focus=" + imeView.isFocused() + " shadow " + beforeLen + "->" + editable.length()
-            + " sel=" + selStart + ".." + selEnd + " newSel=" + newSel + " composing len=" + next.length()
-            + " span=" + cs + ".." + ce);
-        // Tell the IME to restart input from the updated editor text so it
-        // resyncs its composing buffer; otherwise Gboard re-sends the deleted
-        // suffix together with the next key. Keep the composing span in the
-        // shadow editor so the next setComposingText replaces it instead of
-        // appending a duplicated word.
-        composing = true;
-        composingText = next;
-        nativeImePreedit(next);
-        restartAfterBackspace = true;
-        if (imm != null) {
+        if (textChanged && imm != null && imeView.isFocused()) {
+            Log.d(TAG, "ime external sync restartInput len=" + text.length());
             imm.restartInput(imeView);
         }
     }
 
-    // ---- callbacks from the InputConnection wrapper ------------------------
-
-    void onImePreedit(String text) {
-        if (text == null) {
-            text = "";
-        }
-        composing = true;
-        composingText = text;
-        Log.d(TAG, "Ime preedit len=" + text.length());
-        nativeImePreedit(text);
-    }
-
-    void onImeCommit(String text) {
-        if (text == null) {
-            text = "";
-        }
-        composing = false;
-        composingText = "";
-        Log.d(TAG, "Ime commit len=" + text.length());
-        if ("\n".equals(text) || "\r".equals(text) || "\r\n".equals(text)) {
-            nativeImeKey(KEY_ENTER);
-        } else {
-            nativeImeCommit(text);
-        }
-    }
-
-    void onImeFinishComposing() {
-        if (composing) {
-            String text = composingText == null ? "" : composingText;
-            composing = false;
-            composingText = "";
-            Log.d(TAG, "Ime finish composing len=" + text.length());
-            if (!text.isEmpty()) {
-                nativeImeCommit(text);
-            }
-        }
-    }
-
-    void onImeDelete(int before, int after) {
-        if (before < 0) before = 0;
-        if (after < 0) after = 0;
-        if (before == 0 && after == 0) {
+    public void clearImeText() {
+        if (imeView == null) {
             return;
         }
-        Log.d(TAG, "Ime delete before=" + before + " after=" + after);
-        nativeImeDelete(before, after);
+        suppressWatcher = true;
+        try {
+            imeView.setText("");
+            imeView.setSelection(0);
+            lastSentText = "";
+            lastSentSelStart = 0;
+            lastSentSelEnd = 0;
+        } finally {
+            suppressWatcher = false;
+        }
+    }
+
+    // ---- editor -> Rust snapshot push -------------------------------------
+
+    void pushEditorState(String reason) {
+        if (suppressWatcher || imeView == null) {
+            return;
+        }
+        Editable editable = imeView.getText();
+        String text = editable == null ? "" : editable.toString();
+        int len = text.length();
+        int selStart = Math.max(0, Math.min(Selection.getSelectionStart(editable), len));
+        int selEnd = Math.max(0, Math.min(Selection.getSelectionEnd(editable), len));
+        if (text.equals(lastSentText)
+            && selStart == lastSentSelStart
+            && selEnd == lastSentSelEnd) {
+            return;
+        }
+        lastSentText = text;
+        lastSentSelStart = selStart;
+        lastSentSelEnd = selEnd;
+        Log.d(TAG, "ime sync (" + reason + ") len=" + len + " sel=" + selStart + ".." + selEnd);
+        nativeImeSync(text, selStart, selEnd);
     }
 
     void onImeEditorAction() {
-        Log.d(TAG, "Ime editor action");
+        Log.d(TAG, "ime editor action");
         nativeImeKey(KEY_ENTER);
     }
 
-    void onImeKeyEvent(KeyEvent event) {
+    boolean handleNavigationKey(KeyEvent event) {
         if (event == null) {
-            return;
-        }
-        int action = event.getAction();
-        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_MULTIPLE) {
-            return;
+            return false;
         }
         int keyCode = event.getKeyCode();
+        int mapped;
         switch (keyCode) {
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                nativeImeKey(KEY_ENTER);
-                return;
-            case KeyEvent.KEYCODE_DEL:
-                nativeImeKey(KEY_BACKSPACE);
-                return;
-            case KeyEvent.KEYCODE_FORWARD_DEL:
-                nativeImeKey(KEY_DELETE);
-                return;
-            case KeyEvent.KEYCODE_DPAD_LEFT:
-                nativeImeKey(KEY_LEFT);
-                return;
-            case KeyEvent.KEYCODE_DPAD_RIGHT:
-                nativeImeKey(KEY_RIGHT);
-                return;
-            case KeyEvent.KEYCODE_DPAD_UP:
-                nativeImeKey(KEY_UP);
-                return;
-            case KeyEvent.KEYCODE_DPAD_DOWN:
-                nativeImeKey(KEY_DOWN);
-                return;
-            case KeyEvent.KEYCODE_TAB:
-                nativeImeKey(KEY_TAB);
-                return;
-            default:
+                mapped = KEY_ENTER;
                 break;
+            case KeyEvent.KEYCODE_TAB:
+                mapped = KEY_TAB;
+                break;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                mapped = KEY_LEFT;
+                break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                mapped = KEY_RIGHT;
+                break;
+            case KeyEvent.KEYCODE_DPAD_UP:
+                mapped = KEY_UP;
+                break;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                mapped = KEY_DOWN;
+                break;
+            default:
+                return false;
         }
-        int unicode = event.getUnicodeChar(event.getMetaState());
-        if (unicode >= 32 && unicode != 127) {
-            String text = new String(Character.toChars(unicode));
-            nativeImeCommit(text);
+        int action = event.getAction();
+        if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_MULTIPLE) {
+            nativeImeKey(mapped);
         }
+        return true;
     }
 
-    private static native void nativeImePreedit(String text);
-    private static native void nativeImeCommit(String text);
-    private static native void nativeImeDelete(int before, int after);
+    private static native void nativeImeSync(String text, int selStart, int selEnd);
     private static native void nativeImeKey(int key);
 
     // ---- off-screen editor + InputConnection wrapper -----------------------
@@ -337,9 +269,21 @@ public class RustOnAnaActivity extends NativeActivity {
         }
 
         @Override
+        protected void onSelectionChanged(int selStart, int selEnd) {
+            super.onSelectionChanged(selStart, selEnd);
+            if (activity != null) {
+                activity.pushEditorState("selection");
+            }
+        }
+
+        @Override
         public boolean onKeyDown(int keyCode, KeyEvent event) {
-            activity.onImeKeyEvent(event);
-            return true;
+            if (activity != null && activity.handleNavigationKey(event)) {
+                return true;
+            }
+            // Let EditText handle DEL, FORWARD_DEL, and printable keys natively
+            // so the real Editable stays authoritative and TextWatcher syncs egui.
+            return super.onKeyDown(keyCode, event);
         }
     }
 
@@ -352,71 +296,20 @@ public class RustOnAnaActivity extends NativeActivity {
         }
 
         @Override
-        public boolean setComposingText(CharSequence text, int newCursorPosition) {
-            boolean result = super.setComposingText(text, newCursorPosition);
-            activity.restartAfterBackspace = false;
-            activity.onImePreedit(text == null ? "" : text.toString());
-            return result;
-        }
-
-        @Override
         public boolean commitText(CharSequence text, int newCursorPosition) {
-            if (activity.swallowRestartCommit(text)) {
+            if (text != null && ("\n".equals(text.toString()) || "\r".equals(text.toString()) || "\r\n".equals(text.toString()))) {
+                activity.nativeImeKey(KEY_ENTER);
                 return true;
             }
-            boolean result = super.commitText(text, newCursorPosition);
-            activity.onImeCommit(text == null ? "" : text.toString());
-            return result;
-        }
-
-        @Override
-        public boolean finishComposingText() {
-            if (activity.swallowRestartFinish()) {
-                return true;
-            }
-            boolean result = super.finishComposingText();
-            activity.onImeFinishComposing();
-            return result;
-        }
-
-        @Override
-        public boolean deleteSurroundingText(int beforeLength, int afterLength) {
-            boolean result = super.deleteSurroundingText(beforeLength, afterLength);
-            activity.onImeDelete(beforeLength, afterLength);
-            return result;
-        }
-
-        @Override
-        public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
-            boolean result = super.deleteSurroundingTextInCodePoints(beforeLength, afterLength);
-            activity.onImeDelete(beforeLength, afterLength);
-            return result;
-        }
-
-        @Override
-        public boolean replaceText(
-            int start,
-            int end,
-            CharSequence text,
-            int newCursorPosition,
-            android.view.inputmethod.TextAttribute textAttribute
-        ) {
-            boolean result = super.replaceText(start, end, text, newCursorPosition, textAttribute);
-            activity.onImeCommit(text == null ? "" : text.toString());
-            return result;
+            return super.commitText(text, newCursorPosition);
         }
 
         @Override
         public boolean sendKeyEvent(KeyEvent event) {
-            if (event != null
-                && event.getAction() == KeyEvent.ACTION_DOWN
-                && event.getKeyCode() == KeyEvent.KEYCODE_DEL
-                && activity.isComposing()) {
-                activity.afterComposingBackspace();
+            if (activity.handleNavigationKey(event)) {
                 return true;
             }
-            activity.onImeKeyEvent(event);
-            return true;
+            return super.sendKeyEvent(event);
         }
 
         @Override

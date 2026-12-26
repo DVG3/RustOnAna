@@ -1030,7 +1030,7 @@ impl App {
             if !resp.has_focus() && !resp.lost_focus() {
                 resp.request_focus();
             }
-            crate::android_ime::note_focus(ui.ctx(), &resp, &name);
+            crate::android_ime::note_focus(ui.ctx(), &resp, &mut name);
             let trimmed = trim_name(&name);
             if trimmed.is_empty() {
                 ui.label(

@@ -4,9 +4,10 @@
 //! the soft keyboard on the decor view without an `InputConnection`, so
 //! composing keyboards (Vietnamese Telex/VNI, etc.) never deliver text.
 //!
-//! `RustOnAnaActivity` hosts an off-screen `EditText` with a real Android
-//! `InputConnection`. Its composing/commit/delete calls are forwarded to Rust
-//! through JNI, queued here and injected into egui as `Event::Ime` events.
+//! `RustOnAnaActivity` hosts an off-screen `EditText` as the single source of
+//! truth for text, composing spans, selection, and backspace. Every change is
+//! mirrored here as a `(text, sel_start, sel_end)` UTF-16 snapshot and applied
+//! directly to the focused `egui::TextEdit` buffer and cursor state.
 //! Desktop builds compile no-op stubs.
 
 #[cfg(not(target_os = "android"))]
@@ -19,7 +20,9 @@ pub fn init(_ctx: &egui::Context) {}
 pub fn frame_begin(_ctx: &egui::Context) {}
 
 #[cfg(not(target_os = "android"))]
-pub fn note_focus(_ctx: &egui::Context, _resp: &egui::Response, _text: &str) {}
+pub fn note_focus(_ctx: &egui::Context, _resp: &egui::Response, _text: &mut String) -> bool {
+    false
+}
 
 #[cfg(not(target_os = "android"))]
 pub fn frame_end(_ctx: &egui::Context) {}
@@ -30,14 +33,19 @@ mod imp {
     use std::sync::{Mutex, OnceLock};
 
     use eframe::egui;
+    use egui::text::{CCursor, CCursorRange};
     use jni::objects::{JClass, JObject, JString};
     use jni::sys::jint;
     use jni::{EnvUnowned, JValue, JavaVM, jni_sig, jni_str};
 
+    struct SyncSnapshot {
+        text: String,
+        sel_start: i32,
+        sel_end: i32,
+    }
+
     enum BridgeEvent {
-        Preedit(String),
-        Commit(String),
-        Delete { before: usize, after: usize },
+        Sync(SyncSnapshot),
         Key(egui::Key),
     }
 
@@ -69,6 +77,7 @@ mod imp {
     }
 
     static QUEUE: Mutex<VecDeque<BridgeEvent>> = Mutex::new(VecDeque::new());
+    static PENDING_SYNC: Mutex<Option<SyncSnapshot>> = Mutex::new(None);
     static CTX: OnceLock<egui::Context> = OnceLock::new();
     static FOCUS: Mutex<Option<FocusedText>> = Mutex::new(None);
     static LAST: Mutex<LastState> = Mutex::new(LastState {
@@ -97,74 +106,39 @@ mod imp {
             Ok(mut queue) => queue.drain(..).collect(),
             Err(_) => Vec::new(),
         };
-        if !events.is_empty() {
+        let mut latest_sync: Option<SyncSnapshot> = None;
+        let mut keys: Vec<egui::Key> = Vec::new();
+        for event in events {
+            match event {
+                BridgeEvent::Sync(snap) => {
+                    latest_sync = Some(snap);
+                }
+                BridgeEvent::Key(key) => {
+                    keys.push(key);
+                }
+            }
+        }
+        if let Some(snap) = latest_sync {
+            if let Ok(mut pending) = PENDING_SYNC.lock() {
+                *pending = Some(snap);
+            }
+        }
+        if !keys.is_empty() {
             ctx.input_mut(|input| {
-                for event in events {
-                    match event {
-                        BridgeEvent::Preedit(text) => {
-                            log::debug!("android ime -> preedit len={}", text.len());
-                            input.events.push(egui::Event::Ime(egui::ImeEvent::Preedit {
-                                text,
-                                active_range_chars: None,
-                            }));
-                        }
-                        BridgeEvent::Commit(text) => {
-                            log::debug!("android ime -> commit len={}", text.len());
-                            input.events.push(egui::Event::Ime(egui::ImeEvent::Commit(text)));
-                        }
-                        BridgeEvent::Delete { before, after } => {
-                            log::debug!("android ime -> delete before={before} after={after}");
-                            input.events.push(egui::Event::Ime(
-                                egui::ImeEvent::DeleteSurrounding {
-                                    before_chars: before,
-                                    after_chars: after,
-                                },
-                            ));
-                        }
-                        BridgeEvent::Key(key) => {
-                            log::debug!("android ime -> key {key:?}");
-                            input.events.push(egui::Event::Key {
-                                key,
-                                physical_key: None,
-                                pressed: true,
-                                repeat: false,
-                                modifiers: egui::Modifiers::NONE,
-                            });
-                        }
-                    }
+                for key in keys {
+                    log::debug!("android ime -> key {key:?}");
+                    input.events.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
                 }
             });
         }
         if let Ok(mut focus) = FOCUS.lock() {
             *focus = None;
-        }
-    }
-
-    pub fn note_focus(ctx: &egui::Context, resp: &egui::Response, text: &str) {
-        if !resp.has_focus() {
-            return;
-        }
-        let (primary_char, secondary_char) =
-            match egui::text_edit::TextEditState::load(ctx, resp.id) {
-                Some(state) => match state.cursor.char_range() {
-                    Some(range) => (range.primary.index.0, range.secondary.index.0),
-                    None => {
-                        let end = text.chars().count();
-                        (end, end)
-                    }
-                },
-                None => {
-                    let end = text.chars().count();
-                    (end, end)
-                }
-            };
-        if let Ok(mut focus) = FOCUS.lock() {
-            *focus = Some(FocusedText {
-                focus_id: resp.id.value(),
-                text: text.to_owned(),
-                primary_char,
-                secondary_char,
-            });
         }
     }
 
@@ -179,6 +153,89 @@ mod imp {
         utf16 as i32
     }
 
+    fn utf16_to_char(text: &str, utf16_index: i32) -> usize {
+        if utf16_index <= 0 {
+            return 0;
+        }
+        let target = utf16_index as usize;
+        let mut seen = 0usize;
+        for (i, ch) in text.chars().enumerate() {
+            if seen >= target {
+                return i;
+            }
+            seen += ch.len_utf16();
+        }
+        text.chars().count()
+    }
+
+    /// Register the focused text field and apply any pending snapshot from the
+    /// off-screen Android `EditText`. Returns `true` if `text` was changed.
+    pub fn note_focus(ctx: &egui::Context, resp: &egui::Response, text: &mut String) -> bool {
+        if !resp.has_focus() {
+            return false;
+        }
+
+        let mut text_changed = false;
+        let mut synced_sel: Option<(usize, usize)> = None;
+        let same_focus = LAST
+            .lock()
+            .map(|last| last.active && last.focus_id == resp.id.value())
+            .unwrap_or(false);
+
+        if same_focus {
+            let pending = PENDING_SYNC.lock().ok().and_then(|mut p| p.take());
+            if let Some(snap) = pending {
+                let c_start = utf16_to_char(&snap.text, snap.sel_start);
+                let c_end = utf16_to_char(&snap.text, snap.sel_end);
+                if *text != snap.text {
+                    *text = snap.text.clone();
+                    text_changed = true;
+                }
+                let mut state = egui::text_edit::TextEditState::load(ctx, resp.id).unwrap_or_default();
+                state
+                    .cursor
+                    .set_char_range(Some(CCursorRange::two(CCursor::new(c_start), CCursor::new(c_end))));
+                state.store(ctx, resp.id);
+                synced_sel = Some((c_end, c_start));
+
+                if let Ok(mut last) = LAST.lock() {
+                    last.text = snap.text;
+                    last.sel_start = snap.sel_start;
+                    last.sel_end = snap.sel_end;
+                }
+                if text_changed {
+                    ctx.request_repaint();
+                }
+            }
+        }
+
+        let (primary_char, secondary_char) = match synced_sel {
+            Some(pair) => pair,
+            None => match egui::text_edit::TextEditState::load(ctx, resp.id) {
+                Some(state) => match state.cursor.char_range() {
+                    Some(range) => (range.primary.index.0, range.secondary.index.0),
+                    None => {
+                        let end = text.chars().count();
+                        (end, end)
+                    }
+                },
+                None => {
+                    let end = text.chars().count();
+                    (end, end)
+                }
+            },
+        };
+        if let Ok(mut focus) = FOCUS.lock() {
+            *focus = Some(FocusedText {
+                focus_id: resp.id.value(),
+                text: text.clone(),
+                primary_char,
+                secondary_char,
+            });
+        }
+        text_changed
+    }
+
     pub fn frame_end(ctx: &egui::Context) {
         let active = ctx.egui_wants_keyboard_input();
         let focused = if active {
@@ -186,6 +243,9 @@ mod imp {
         } else {
             if let Ok(mut focus) = FOCUS.lock() {
                 *focus = None;
+            }
+            if let Ok(mut pending) = PENDING_SYNC.lock() {
+                *pending = None;
             }
             None
         };
@@ -202,11 +262,16 @@ mod imp {
             let sel_start = p.min(s);
             let sel_end = p.max(s);
             let focus_changed = !last.active || last.focus_id != focused.focus_id;
-            let text_changed = focus_changed
+            let state_changed = focus_changed
                 || last.text != text
                 || last.sel_start != sel_start
                 || last.sel_end != sel_end;
-            if text_changed {
+            if state_changed {
+                if focus_changed {
+                    if let Ok(mut pending) = PENDING_SYNC.lock() {
+                        *pending = None;
+                    }
+                }
                 let first_show = !last.active;
                 let reset = focus_changed;
                 last.active = true;
@@ -214,7 +279,14 @@ mod imp {
                 last.text = text.clone();
                 last.sel_start = sel_start;
                 last.sel_end = sel_end;
-                log::debug!("frame_end sync text={:?} sel={}..{} reset={} show={}", text, sel_start, sel_end, reset, first_show || reset);
+                log::debug!(
+                    "frame_end sync text_len={} sel={}..{} reset={} show={}",
+                    text.len(),
+                    sel_start,
+                    sel_end,
+                    reset,
+                    first_show || reset
+                );
                 drop(last);
                 schedule_java(JavaCmd::Update {
                     text,
@@ -313,48 +385,20 @@ mod imp {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_rustonana_app_RustOnAnaActivity_nativeImePreedit<'caller>(
+    pub extern "system" fn Java_com_rustonana_app_RustOnAnaActivity_nativeImeSync<'caller>(
         mut unowned_env: EnvUnowned<'caller>,
         _class: JClass<'caller>,
         text: JString<'caller>,
+        sel_start: jint,
+        sel_end: jint,
     ) {
         let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
             let text = text.try_to_string(env)?;
-            log::debug!("java ime preedit text={:?} len={}", text, text.len());
-            enqueue(BridgeEvent::Preedit(text));
-            Ok(())
-        });
-        let _ = outcome.resolve::<jni::errors::ThrowRuntimeExAndDefault>();
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_rustonana_app_RustOnAnaActivity_nativeImeCommit<'caller>(
-        mut unowned_env: EnvUnowned<'caller>,
-        _class: JClass<'caller>,
-        text: JString<'caller>,
-    ) {
-        let outcome = unowned_env.with_env(|env| -> jni::errors::Result<()> {
-            let text = text.try_to_string(env)?;
-            log::debug!("java ime commit text={:?} len={}", text, text.len());
-            enqueue(BridgeEvent::Commit(text));
-            Ok(())
-        });
-        let _ = outcome.resolve::<jni::errors::ThrowRuntimeExAndDefault>();
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_rustonana_app_RustOnAnaActivity_nativeImeDelete<'caller>(
-        mut unowned_env: EnvUnowned<'caller>,
-        _class: JClass<'caller>,
-        before: jint,
-        after: jint,
-    ) {
-        let outcome = unowned_env.with_env(|_env| -> jni::errors::Result<()> {
-            let before = before.max(0) as usize;
-            let after = after.max(0) as usize;
-            if before > 0 || after > 0 {
-                enqueue(BridgeEvent::Delete { before, after });
-            }
+            enqueue(BridgeEvent::Sync(SyncSnapshot {
+                text,
+                sel_start,
+                sel_end,
+            }));
             Ok(())
         });
         let _ = outcome.resolve::<jni::errors::ThrowRuntimeExAndDefault>();

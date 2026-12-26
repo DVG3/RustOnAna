@@ -195,7 +195,7 @@ impl App {
                     })
                     .desired_width(f32::INFINITY),
             );
-            crate::android_ime::note_focus(ui.ctx(), &name_resp, &name);
+            crate::android_ime::note_focus(ui.ctx(), &name_resp, &mut name);
             ui.add_space(8.0);
             theme::section_label(
                 ui,
@@ -208,7 +208,7 @@ impl App {
                     .desired_rows(4)
                     .desired_width(f32::INFINITY),
             );
-            crate::android_ime::note_focus(ui.ctx(), &note_resp, &note);
+            crate::android_ime::note_focus(ui.ctx(), &note_resp, &mut note);
             ui.add_space(10.0);
             ui.separator();
             ui.add_space(8.0);

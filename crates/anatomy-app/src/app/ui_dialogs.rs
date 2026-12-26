@@ -186,7 +186,7 @@ impl App {
 
             theme::section_label(ui, tr(lang, "Name", "Tên"));
             ui.add_space(3.0);
-            ui.add(
+            let name_resp = ui.add(
                 TextEdit::singleline(&mut name)
                     .hint_text(if model_name.is_empty() {
                         tr(lang, "Landmark name", "Tên điểm mốc")
@@ -195,18 +195,20 @@ impl App {
                     })
                     .desired_width(f32::INFINITY),
             );
+            crate::android_ime::note_focus(ui.ctx(), &name_resp, &name);
             ui.add_space(8.0);
             theme::section_label(
                 ui,
                 tr(lang, "Note (optional)", "Ghi chú (không bắt buộc)"),
             );
             ui.add_space(3.0);
-            ui.add(
+            let note_resp = ui.add(
                 TextEdit::multiline(&mut note)
                     .hint_text(tr(lang, "Write a note…", "Viết ghi chú…"))
                     .desired_rows(4)
                     .desired_width(f32::INFINITY),
             );
+            crate::android_ime::note_focus(ui.ctx(), &note_resp, &note);
             ui.add_space(10.0);
             ui.separator();
             ui.add_space(8.0);

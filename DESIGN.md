@@ -220,9 +220,15 @@ text/icon + ink outline; disabled → dim fill, `TEXT_FAINT` text, no shadow.
   so the enlarged overlay and gizmo always fit.
 - `Icon` rendering and corner radii are shared. Help copy on Android describes touch gestures
   rather than mouse/keyboard controls; desktop help keeps its keyboard shortcuts.
-- Android `NativeActivity` hosts the same app via a separate cdylib; fullscreen is provided by the
+- Android `RustOnAnaActivity` (a `NativeActivity` subclass) hosts the same app via a separate cdylib; fullscreen is provided by the
   manifest theme. Back maps to Escape. The first launch copies the APK-bundled pack to private
   storage with progress, then starts the unchanged loader.
+- Soft keyboard / IME: an off-screen `BridgeEditText` provides the real Android `InputConnection`;
+  composing, commit and delete callbacks are mirrored into egui as IME events and the focused
+  field's text/cursor is synced back into the editor. Backspacing during composition edits the
+  shadow composing range, restarts input and swallows the restart echo so deleted characters are
+  not resurrected. While a text field has focus the left panel width is locked so search results
+  cannot expand it.
 
 ---
 

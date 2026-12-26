@@ -24,6 +24,7 @@ serde_json.workspace = true
 wgpu.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
 android-activity = { version = "0.6", features = ["native-activity"] }
 
 [target.'cfg(target_os = "android")'.dependencies.eframe]

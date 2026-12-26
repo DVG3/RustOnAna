@@ -466,6 +466,9 @@ pub struct App {
     pub last_hover_pos: Option<(f32, f32)>,
     /// True while the last frame was rendered in low-cost moving mode.
     pub fast_render_active: bool,
+    /// Last measured outer width of the left sidebar (keeps it from growing
+    /// while the soft keyboard is open on Android).
+    pub left_panel_width: f32,
     #[cfg(target_os = "android")]
     pub last_screen_log: Option<(u32, u32, u32)>,
 }
@@ -473,6 +476,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::setup(&cc.egui_ctx);
+        crate::android_ime::init(&cc.egui_ctx);
         let store_path = default_store_path();
         let store = Store::load(&store_path);
         let lang = match store.settings.lang.as_str() {
@@ -572,6 +576,7 @@ impl App {
             last_hover_pick: None,
             last_hover_pos: None,
             fast_render_active: false,
+            left_panel_width: 0.0,
             #[cfg(target_os = "android")]
             last_screen_log: None,
         }
@@ -1644,12 +1649,15 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        crate::android_ime::frame_begin(&ctx);
         if self.load_err.is_some() || self.data.is_none() || self.renderer.is_none() {
             self.ui_loading(ui);
+            crate::android_ime::frame_end(&ctx);
             return;
         }
 
         let style = ctx.global_style();
+        let typing = ctx.egui_wants_keyboard_input();
         let avail_w = ui.available_width();
         let compact = avail_w < 1080.0;
         let side_default = if avail_w < 880.0 {
@@ -1659,7 +1667,7 @@ impl eframe::App for App {
         } else {
             320.0
         };
-        let side_min = if avail_w < 880.0 { 200.0 } else { 260.0 };
+        let side_min: f32 = if avail_w < 880.0 { 200.0 } else { 260.0 };
         let side_max = if compact { 360.0 } else { 480.0 };
         let top_frame = theme::panel_frame(&style).inner_margin(Margin::symmetric(12, 8));
         egui::Panel::top("topbar")
@@ -1673,15 +1681,26 @@ impl eframe::App for App {
             && avail_w < 960.0
             && self.exam.is_none()
             && self.inspector_open;
+        let locked_left_w = if self.left_panel_width > 0.0 {
+            self.left_panel_width
+        } else {
+            side_default
+        };
+        let left_min = side_min.min(locked_left_w);
+        let left_max = if typing {
+            locked_left_w.max(side_min)
+        } else {
+            side_max
+        };
         let left_resp = if hide_left_for_inspector {
             None
         } else {
             Some(
                 egui::Panel::left("left_panel")
-                    .resizable(true)
+                    .resizable(!typing)
                     .default_size(side_default)
-                    .min_size(side_min)
-                    .max_size(side_max)
+                    .min_size(left_min)
+                    .max_size(left_max)
                     .frame(left_frame)
                     .show(ui, |ui| {
                         if self.exam.is_some() {
@@ -1692,6 +1711,9 @@ impl eframe::App for App {
                     }),
             )
         };
+        if let Some(r) = left_resp.as_ref() {
+            self.left_panel_width = r.response.rect.width();
+        }
         let left_w = left_resp.as_ref().map_or(0.0, |r| r.response.rect.width());
 
         let show_inspector = self.exam.is_none()
@@ -1773,6 +1795,7 @@ impl eframe::App for App {
             .show(ui, |ui| self.ui_viewport(ui, frame));
 
         self.ui_modals(&ctx);
+        crate::android_ime::frame_end(&ctx);
     }
 }
 

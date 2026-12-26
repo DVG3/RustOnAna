@@ -33,7 +33,7 @@ Write-Host "==> Installing $Apk on $serial"
 if ($LASTEXITCODE -ne 0) { throw "adb install failed" }
 
 Write-Host "==> Launching com.rustonana.app"
-& $Adb -s $serial shell am start -n com.rustonana.app/android.app.NativeActivity | Out-Null
+& $Adb -s $serial shell am start -n com.rustonana.app/.RustOnAnaActivity | Out-Null
 
 if ($Logs) {
     Start-Sleep -Seconds 4

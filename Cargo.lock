@@ -70,6 +70,7 @@ dependencies = [
  "egui",
  "env_logger",
  "glam",
+ "jni",
  "log",
  "pollster",
  "serde",

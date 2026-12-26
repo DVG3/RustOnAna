@@ -270,6 +270,7 @@ impl App {
                                         ))
                                         .desired_width(f32::INFINITY),
                                 );
+                                crate::android_ime::note_focus(ui.ctx(), &resp, draft);
                                 ready = !draft.trim().is_empty();
                                 if ready
                                     && resp.lost_focus()

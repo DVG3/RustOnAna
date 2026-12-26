@@ -17,6 +17,11 @@ pub fn init(app: android_activity::AndroidApp) {
     let _ = ANDROID_APP.set(app);
 }
 
+#[cfg(target_os = "android")]
+pub(crate) fn android_app() -> Option<android_activity::AndroidApp> {
+    ANDROID_APP.get().cloned()
+}
+
 /// App-private data directory on Android (`.../files`); `None` on desktop.
 pub fn data_dir() -> Option<PathBuf> {
     #[cfg(target_os = "android")]

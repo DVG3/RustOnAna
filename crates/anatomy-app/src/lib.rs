@@ -3,6 +3,7 @@
 //! The desktop binary in `main.rs` is a thin wrapper around [`run_desktop`];
 //! Android loads this crate as a `cdylib` and enters through `android_main`.
 
+mod android_ime;
 mod app;
 mod data;
 mod exam;

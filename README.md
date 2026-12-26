@@ -143,7 +143,7 @@ cargo test --workspace
 
 ### Android (máy tính bảng arm64, đã kiểm tra trên Galaxy Tab S9+)
 
-Cùng mã nguồn với bản Windows: `anatomy-app` là thư viện + binary desktop, còn `anatomy-android` là cdylib mỏng chạy bằng `NativeActivity` của eframe/winit/wgpu. Bản desktop không cần Android SDK và vẫn dùng `--pack` / `RUSTONANA_PACK` như cũ.
+Cùng mã nguồn với bản Windows: `anatomy-app` là thư viện + binary desktop, còn `anatomy-android` là cdylib mỏng chạy trong `RustOnAnaActivity` (lớp con Java của `NativeActivity`, đồng thời cầu nối `InputConnection` cho bàn phím ảo) qua eframe/winit/wgpu. Bản desktop không cần Android SDK và vẫn dùng `--pack` / `RUSTONANA_PACK` như cũ.
 
 Yêu cầu: Android SDK (platform 36, build-tools 36), NDK `28.2.13676358`, JDK 17, Rust target `aarch64-linux-android`, và `cargo-ndk`. Script tự tìm NDK trong `ANDROID_HOME\ndk` và JDK 17 trong `D:\Programming\Tools\jdk17`.
 
@@ -160,6 +160,7 @@ cargo install cargo-ndk --locked
 - `store.json` nằm trong `/data/user/0/com.rustonana.app/files/store.json`. Ứng dụng không xin quyền mạng hay bộ nhớ ngoài.
 - Cảm ứng trong khung 3D: kéo một ngón để xoay, kéo hai ngón để di chuyển, chụm hai ngón để thu phóng, chạm để chọn, chạm đúp để lấy nét. Nút Hoàn tác / Làm lại và các nút công cụ được phóng to cho cảm ứng.
 - Trong bài thi trên Android: dùng nút **Nộp câu trả lời / Câu tiếp theo** trên bảng bài thi; nút **Quay lại** của hệ thống được chuyển thành `Esc` (đóng hộp thoại, bỏ chọn, thoát cô lập).
+- **Gõ tiếng Việt trên Android**: bàn phím ảo dùng Telex/VNI hoặc tiếng Anh hoạt động trong ô tìm kiếm, bài thi Viết tên, ô tên/ghi chú điểm mốc và tên mẫu đề. `RustOnAnaActivity` cung cấp `InputConnection` thật và chuyển các sự kiện IME (preedit/commit/xóa) sang egui; xóa lùi khi đang ghép dấu xóa đúng từng ký tự và không làm hiện lại ký tự cũ. Thanh bên khóa độ rộng khi đang gõ để kết quả tìm kiếm không tự mở rộng panel.
 - Build Android không bật `accesskit` của eframe vì tính năng này chỉ tương thích với `android-game-activity`, không tương thích với `android-native-activity`.
 - Chỉ build lại APK (bỏ qua Rust): `.\tools\android\build.ps1 -Variant Debug -SkipRust`; xem log: `adb -s <serial> logcat -s RustOnAna`.
 
@@ -233,7 +234,7 @@ Override the pack with `--pack <DIR>` or `RUSTONANA_PACK`. Requires Rust 1.95+ (
 
 ### Android (arm64 tablets, verified on Galaxy Tab S9+)
 
-The same source builds for Windows and Android. `anatomy-app` is now a shared rlib plus the desktop binary; `anatomy-android` is a small cdylib loaded by Android's `NativeActivity` through eframe/winit/wgpu. Desktop builds do not need the Android SDK and keep `--pack` / `RUSTONANA_PACK`.
+The same source builds for Windows and Android. `anatomy-app` is now a shared rlib plus the desktop binary; `anatomy-android` is a small cdylib loaded by `RustOnAnaActivity` (a Java `NativeActivity` subclass that also hosts the IME `InputConnection` bridge) through eframe/winit/wgpu. Desktop builds do not need the Android SDK and keep `--pack` / `RUSTONANA_PACK`.
 
 Requirements: Android SDK (platform 36, build-tools 36), NDK `28.2.13676358`, JDK 17, Rust target `aarch64-linux-android`, and `cargo-ndk`. The scripts look for the NDK under `ANDROID_HOME\ndk` and JDK 17 under `D:\Programming\Tools\jdk17`.
 
@@ -250,6 +251,7 @@ cargo install cargo-ndk --locked
 - `store.json` lives in app-private storage on Android. The app requests no network or external-storage permissions.
 - Touch controls in the 3D view: one-finger drag orbits, two-finger drag pans, pinch zooms, tap selects, double-tap focuses. Toolbar, overlay and modal buttons use larger touch targets on Android; on portrait widths the chooser hides while the details panel is open.
 - Exam actions use the on-panel **Submit answer / Next question** buttons. Android's Back gesture/key is mapped to `Esc` (closes overlays/dialogs, clears selection, exits isolate).
+- **Vietnamese typing on Android**: the soft keyboard (Telex/VNI or English) works in the search box, Writing exam answer field, landmark name/note and preset name fields. `RustOnAnaActivity` provides a real `InputConnection` and forwards IME preedit/commit/delete events to egui; backspace during composition removes one character at a time without resurrecting deleted characters. The left sidebar keeps its width while typing so search results do not expand the panel.
 - eframe's `accesskit` feature is disabled because it requires `android-game-activity` and does not compile with `android-native-activity`.
 - Rebuild only the APK (skip Rust): `.\tools\android\build.ps1 -Variant Debug -SkipRust`. Logs: `adb -s <serial> logcat -s RustOnAna`.
 

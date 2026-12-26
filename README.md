@@ -6,7 +6,7 @@
 
 ![RustOnAna screenshot](docs/screenshot.png)
 
-**Tải bản chạy sẵn / Download prebuilt builds:** [GitHub Releases — `v0.2.0`](https://github.com/DVG3/RustOnAna/releases/tag/v0.2.0). Windows x64 portable: giải nén và chạy `anatomy-app.exe` hoặc `Run RustOnAna.bat` (không cần Rust hay VC++ runtime). Android arm64: cài `RustOnAna-v0.2.0-android-arm64.apk` (Android 8.0+). / Windows x64 portable zip and Android arm64 APK, both offline.
+**Tải bản chạy sẵn / Download prebuilt builds:** [GitHub Releases — `v0.2.1`](https://github.com/DVG3/RustOnAna/releases/tag/v0.2.1). Windows x64 portable: giải nén và chạy `anatomy-app.exe` hoặc `Run RustOnAna.bat` (không cần Rust hay VC++ runtime). Android arm64: cài `RustOnAna-v0.2.1-android-arm64.apk` (Android 8.0+). / Windows x64 portable zip and Android arm64 APK, both offline.
 
 [Tiếng Việt](#tiếng-việt) · [English](#english) · [Dữ liệu & ghi công](#dữ-liệu--ghi-công--data--attribution) · [Giấy phép](#giấy-phép--license)
 

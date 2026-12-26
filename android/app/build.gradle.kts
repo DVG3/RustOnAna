@@ -11,8 +11,8 @@ abstract class StagePackAssets : Sync() {
     abstract val outputDir: DirectoryProperty
 }
 
-val appVersionName = "0.2.0"
-val appVersionCode = 3
+val appVersionName = "0.2.1"
+val appVersionCode = 4
 
 android {
     namespace = "com.rustonana.app"
